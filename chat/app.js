@@ -405,14 +405,27 @@ function renderMarkdown(container, source) {
       }
       var pre = el("pre", { class: "collapsible" });
       var lang = (fence[2] || "").trim() || "代码";
+      var codeText = buf.join("\n");
+      var copyCodeBtn = el("button", { class: "code-copy", type: "button", text: "复制", title: "复制代码" });
+      (function (btn, rawCode) {
+        var timer = null;
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          copyText(rawCode);
+          btn.textContent = "已复制";
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { btn.textContent = "复制"; timer = null; }, 1400);
+        });
+      })(copyCodeBtn, codeText);
       var head = el("div", { class: "code-head" },
         el("span", { class: "caret", text: "\u25BE" }),
         el("span", { text: lang }),
         el("span", { class: "grow" }),
-        el("span", { text: buf.length + " 行" })
+        el("span", { text: buf.length + " 行" }),
+        copyCodeBtn
       );
       pre.appendChild(head);
-      pre.appendChild(el("code", { text: buf.join("\n") }));
+      pre.appendChild(el("code", { text: codeText }));
       (function (node) {
         node.querySelector(".code-head").addEventListener("click", function () {
           node.classList.toggle("collapsed");
@@ -566,8 +579,8 @@ var DRAFT_ID = "__draft__";
 var state = {
   boot: null,
   settings: {
-    model: "", effort: "", system: "", instructions: [], skills: [], mcp: [],
-    temperature: 0.7, maxTokens: 0, showReasoning: true
+    model: "", effort: "", system: "", systemEnabled: true, instructions: [], skills: [], mcp: [],
+    temperature: 0.7, maxTokens: 0, showReasoning: true, rememberModel: true
   },
   models: [],
   library: { instructions: [], skills: [], mcp: [] },
@@ -582,10 +595,15 @@ var state = {
   title: "新对话",
   busy: false,
   stopped: false,
+  recalling: false,
   abort: null,
   clientId: "",
   liveRefs: new Set(),
   attachments: [],
+  searchQuery: "",
+  modelQuery: "",
+  exportIncludeMeta: true,
+  lastUndo: null,
   pop: ""
 };
 
@@ -595,13 +613,34 @@ var EFFORT_LABEL = { none: "None", minimal: "Minimal", low: "Low", medium: "Medi
 function effortLabel(name) { return EFFORT_LABEL[name] || String(name); }
 
 var toastTimer = null;
-function toast(text, isError) {
+var toastActionFn = null;
+function hideToast() {
   var box = $("#toast");
+  var act = $("#toastAct");
+  if (box) { box.hidden = true; box.classList.remove("has-act"); }
+  if (act) act.hidden = true;
+  toastActionFn = null;
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+}
+function toast(text, isError, action) {
+  var box = $("#toast");
+  var act = $("#toastAct");
   $("#toastText").textContent = text || "";
   box.hidden = !text;
   box.classList.toggle("err", Boolean(isError));
+  var hasAct = Boolean(action && typeof action.onClick === "function");
+  box.classList.toggle("has-act", hasAct);
+  if (act) {
+    act.hidden = !hasAct;
+    act.textContent = hasAct ? (action.label || "撤销") : "";
+  }
+  toastActionFn = hasAct ? action.onClick : null;
+  if (hasAct) state.lastUndo = { label: action.label || "撤销", run: action.onClick };
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-  if (text) toastTimer = setTimeout(function () { box.hidden = true; }, isError ? 8000 : 3000);
+  if (text) {
+    var ms = hasAct ? (action.duration || 8000) : (isError ? 8000 : 3000);
+    toastTimer = setTimeout(function () { hideToast(); }, ms);
+  }
 }
 
 /* ================= HTTP ================= */
@@ -768,6 +807,7 @@ function applySettings(raw) {
     temperature: isFinite(Number(s.temperature)) ? Number(s.temperature) : 0.7,
     maxTokens: isFinite(Number(s.maxTokens)) ? Number(s.maxTokens) : 0,
     showReasoning: s.showReasoning !== false,
+    rememberModel: s.rememberModel !== false,
     pinned: Array.isArray(s.pinned) ? s.pinned.slice() : [],
     sidebar: s.sidebar !== false,
     settingsOpen: s.settingsOpen === true,
@@ -812,6 +852,16 @@ function renderPills() {
   $("#settingsToggle").classList.toggle("set", custom);
 }
 
+function selectModel(m) {
+  if (!m) return;
+  state.settings.model = m.id;
+  var efforts = m.efforts || [];
+  if (state.settings.effort && efforts.indexOf(state.settings.effort) < 0) state.settings.effort = "";
+  patchSettings({ model: state.settings.model, effort: state.settings.effort });
+  renderPills();
+  closePop();
+}
+
 function renderModelPop() {
   var box = $("#modelPop");
   while (box.firstChild) box.removeChild(box.firstChild);
@@ -819,25 +869,114 @@ function renderModelPop() {
     box.appendChild(el("div", { class: "set-empty", text: "网关没有返回模型" }));
     return;
   }
-  state.models.forEach(function (m) {
-    var cur = m.id === state.settings.model;
-    // 每个模型左边一个品牌图标（OpenAI / Claude / DeepSeek…）
-    var item = el("button", { class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "menuitem", title: m.id },
-      modelLogo(modelBrandIcon(m.id, m.provider)),
-      el("span", { class: "v", text: modelLabel(m) }),
-      el("span", { class: "n", text: [m.provider || "", m.reasoning ? "可思考" : ""].filter(Boolean).join(" · ") || m.id }),
-      cur ? el("span", { class: "check", text: "\u2713" }) : null
-    );
-    item.addEventListener("click", function () {
-      state.settings.model = m.id;
-      var efforts = m.efforts || [];
-      if (state.settings.effort && efforts.indexOf(state.settings.effort) < 0) state.settings.effort = "";
-      patchSettings({ model: state.settings.model, effort: state.settings.effort });
-      renderPills();
-      closePop();
-    });
-    box.appendChild(item);
+  state.modelQuery = "";
+  var searchInput = el("input", {
+    class: "pop-search",
+    id: "modelSearch",
+    type: "text",
+    placeholder: "搜索模型…（回车选中第一项）",
+    "aria-label": "搜索模型",
+    autocomplete: "off",
+    spellcheck: "false"
   });
+  var listBox = el("div", { class: "pop-list" });
+  var visibleModels = [];
+
+  function paintList(query) {
+    while (listBox.firstChild) listBox.removeChild(listBox.firstChild);
+    var q = String(query || "").trim().toLowerCase();
+    visibleModels = state.models.filter(function (m) {
+      if (!q) return true;
+      var hay = (String(m.name || "") + " " + String(m.id || "") + " " + String(m.provider || "")).toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+    if (!visibleModels.length) {
+      listBox.appendChild(el("div", { class: "set-empty", text: "没有匹配的模型" }));
+      return;
+    }
+    visibleModels.forEach(function (m) {
+      var cur = m.id === state.settings.model;
+      var item = el("button", { class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "menuitem", title: m.id },
+        modelLogo(modelBrandIcon(m.id, m.provider)),
+        el("span", { class: "v", text: modelLabel(m) }),
+        el("span", { class: "n", text: [m.provider || "", m.reasoning ? "可思考" : ""].filter(Boolean).join(" · ") || m.id }),
+        cur ? el("span", { class: "check", text: "\u2713" }) : null
+      );
+      item.addEventListener("click", function () { selectModel(m); });
+      listBox.appendChild(item);
+    });
+  }
+
+  searchInput.addEventListener("input", function () {
+    state.modelQuery = searchInput.value;
+    paintList(searchInput.value);
+  });
+  searchInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (visibleModels.length) selectModel(visibleModels[0]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closePop();
+    }
+  });
+
+  if (state.models.length > 1) {
+    box.appendChild(el("div", { class: "pop-search-wrap" }, searchInput));
+  }
+  paintList("");
+  box.appendChild(listBox);
+  if (state.models.length > 1) {
+    setTimeout(function () { try { searchInput.focus(); } catch (e) { /* 忽略 */ } }, 10);
+  }
+}
+
+function renderExportPop() {
+  var box = $("#exportPop");
+  while (box.firstChild) box.removeChild(box.firstChild);
+
+  var copyMd = el("button", { class: "pop-item", type: "button", role: "menuitem" },
+    el("span", { class: "v", text: "复制为 Markdown" })
+  );
+  copyMd.addEventListener("click", function () {
+    copyText(formatMarkdownExport(state.exportIncludeMeta));
+    closePop();
+  });
+
+  var dlMd = el("button", { class: "pop-item", type: "button", role: "menuitem" },
+    el("span", { class: "v", text: "下载 Markdown (.md)" })
+  );
+  dlMd.addEventListener("click", function () {
+    exportConversationFile("md");
+    closePop();
+  });
+
+  var dlJson = el("button", { class: "pop-item", type: "button", role: "menuitem" },
+    el("span", { class: "v", text: "下载 JSON (.json)" })
+  );
+  dlJson.addEventListener("click", function () {
+    exportConversationFile("json");
+    closePop();
+  });
+
+  var tick = el("span", { class: "tick" + (state.exportIncludeMeta ? " on" : ""), text: "\u2713" });
+  var metaToggle = el("button", {
+    class: "pop-toggle",
+    type: "button",
+    role: "menuitemcheckbox",
+    "aria-checked": state.exportIncludeMeta ? "true" : "false"
+  }, el("span", { text: "包含思考与工具调用" }), tick);
+  metaToggle.addEventListener("click", function () {
+    state.exportIncludeMeta = !state.exportIncludeMeta;
+    tick.classList.toggle("on", state.exportIncludeMeta);
+    metaToggle.setAttribute("aria-checked", state.exportIncludeMeta ? "true" : "false");
+  });
+
+  box.appendChild(copyMd);
+  box.appendChild(dlMd);
+  box.appendChild(dlJson);
+  box.appendChild(el("div", { class: "pop-sep" }));
+  box.appendChild(metaToggle);
 }
 
 function renderEffortPop() {
@@ -898,7 +1037,9 @@ function openPop(id, btn) {
   var pop = $("#" + id);
   if (id === "modelPop") renderModelPop();
   if (id === "effortPop") renderEffortPop();
+  if (id === "exportPop") renderExportPop();
   pop.hidden = false;
+  btn.dataset.pop = id;
   btn.classList.add("on");
   btn.setAttribute("aria-expanded", "true");
   state.pop = id;
@@ -916,16 +1057,22 @@ function closePop() {
     }
   });
   state.pop = "";
+  renderPills();
 }
 
 function bindPopTriggers() {
-  // 模型、思考还是向上弹的 popover；设置改成了右侧边栏
-  [$("#modelBtn"), $("#effortBtn")].forEach(function (btn) {
-    btn.addEventListener("click", function (e) {
+  // 模型、思考、导出都是向上弹的 popover；设置是右侧边栏
+  [
+    { btn: $("#modelBtn"), id: "modelPop" },
+    { btn: $("#effortBtn"), id: "effortPop" },
+    { btn: $("#exportBtn"), id: "exportPop" }
+  ].forEach(function (entry) {
+    if (!entry.btn) return;
+    entry.btn.dataset.pop = entry.id;
+    entry.btn.addEventListener("click", function (e) {
       e.stopPropagation();
-      var id = btn.id === "modelBtn" ? "modelPop" : "effortPop";
-      if (state.pop === id) closePop();
-      else openPop(id, btn);
+      if (state.pop === entry.id) closePop();
+      else openPop(entry.id, entry.btn);
     });
   });
 
@@ -941,9 +1088,37 @@ function bindPopTriggers() {
 
   document.addEventListener("click", function () { closePop(); });
   document.addEventListener("keydown", function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       if (state.pop) { closePop(); return; }
       if (state.busy) stop();
+      return;
+    }
+    var k = String(e.key || "").toLowerCase();
+    // 常用快捷键：Alt 组合避免和浏览器 / 宿主编辑快捷键冲突
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (k === "n") { e.preventDefault(); newChat(); return; }
+      if (k === "b") { e.preventDefault(); setSidebar($("#app").classList.contains("side-off")); return; }
+      if (e.key === ",") { e.preventDefault(); toggleSettings(); return; }
+      if (k === "k") {
+        e.preventDefault();
+        if ($("#app").classList.contains("side-off")) setSidebar(true);
+        var s = $("#sessionSearch");
+        if (s) { s.focus(); s.select(); }
+        return;
+      }
+      if (k === "z" && state.lastUndo && typeof state.lastUndo.run === "function") {
+        e.preventDefault();
+        var run = state.lastUndo.run;
+        state.lastUndo = null;
+        hideToast();
+        run();
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "Backspace") {
+      e.preventDefault();
+      stopAndRecall();
     }
   });
   window.addEventListener("resize", function () {
@@ -1235,6 +1410,7 @@ function renderSettings() {
   $("#tempValue").textContent = Number(state.settings.temperature).toFixed(2);
   $("#maxTokens").value = String(state.settings.maxTokens || 0);
   $("#showReasoning").setAttribute("aria-checked", state.settings.showReasoning ? "true" : "false");
+  $("#rememberModel").setAttribute("aria-checked", state.settings.rememberModel !== false ? "true" : "false");
   $("#syncWidth").setAttribute("aria-checked", state.settings.syncWidth ? "true" : "false");
   $("#systemEnabled").setAttribute("aria-checked", state.settings.systemEnabled !== false ? "true" : "false");
   renderSetList("#instructionList", state.library.instructions || [], "instructions", function (item) {
@@ -1324,12 +1500,17 @@ function renderSessions() {
   var box = $("#sessionList");
   while (box.firstChild) box.removeChild(box.firstChild);
 
-  var items = state.conversations.slice();
-  // 草稿（刚点"新对话"、还没发消息）排在最前，标题就叫"新对话"
-  if (state.draft) items.unshift(state.draft);
+  var q = String(state.searchQuery || "").trim().toLowerCase();
+  var items = state.conversations.filter(function (item) {
+    if (!q) return true;
+    var hay = (String(item.title || "") + " " + String(item.preview || "") + " " + String(item.model || "")).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  // 草稿（刚点"新对话"、还没发消息）排在最前，搜索时不混入空草稿
+  if (state.draft && !q) items.unshift(state.draft);
 
   if (!items.length) {
-    box.appendChild(el("div", { class: "sess-empty", text: "还没有保存的对话" }));
+    box.appendChild(el("div", { class: "sess-empty", text: q ? "没有匹配的对话" : "还没有保存的对话" }));
     return;
   }
 
@@ -1435,29 +1616,78 @@ function startRename(id, rowEl, oldTitle) {
   input.addEventListener("click", function (e) { e.stopPropagation(); });
 }
 
-/* 删除：点了就删（不弹确认），删掉正在看的那条就回到空态 */
+/* 删除：先拍快照再删，底部 Toast 给出「撤销」按钮（Alt+Z 也可恢复） */
 function askDelete(id, title) {
   var name = String(title || "这条对话");
-  {
-    api("api/conversations/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
-      // 置顶列表里也把它去掉，免得留下悬空的 id
+  var wasActive = state.convId === id;
+  var prevPinned = (state.settings.pinned || []).slice();
+  var pinIndex = prevPinned.indexOf(id);
+  var listMeta = (state.conversations || []).find(function (c) { return c.id === id; });
+
+  var fetchSnap = wasActive
+    ? Promise.resolve({
+      id: id,
+      title: state.title || name,
+      messages: cloneMessages(state.messages),
+      model: state.settings.model || "",
+      effort: state.settings.effort || "",
+      updated: listMeta ? listMeta.updated : Date.now()
+    })
+    : api("api/conversations/" + encodeURIComponent(id)).catch(function () { return null; });
+
+  fetchSnap.then(function (snap) {
+    return api("api/conversations/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
       var pinned = (state.settings.pinned || []).filter(function (x) { return x !== id; });
       state.settings.pinned = pinned;
       api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
-      if (state.convId === id) {
+      if (wasActive) {
         state.convId = null;
         state.title = "新对话";
         state.messages = [];
         renderMessages();
         renderSessions();
+        loadConversations();
       } else {
         loadConversations();
       }
-      toast("已删除「" + name.slice(0, 20) + "」");
-    }).catch(function (err) {
-      toast("删除失败：" + err.message, true);
+      var undoAct = snap ? {
+        label: "撤销",
+        onClick: function () {
+          var body = {
+            id: snap.id,
+            title: snap.title,
+            messages: snap.messages || [],
+            model: snap.model || undefined,
+            effort: snap.effort || undefined,
+            restoreUpdated: snap.updated || undefined
+          };
+          api("api/conversations", { method: "POST", body: body }).then(function (restored) {
+            if (!restored) return;
+            var finishRestore = function () {
+              return loadConversations().then(function () {
+                if (wasActive) openConversation(restored.id);
+                toast("已恢复「" + name.slice(0, 20) + "」");
+              });
+            };
+            if (pinIndex >= 0) {
+              var nextPin = (state.settings.pinned || []).filter(function (x) { return x !== restored.id; });
+              nextPin.splice(Math.min(pinIndex, nextPin.length), 0, restored.id);
+              state.settings.pinned = nextPin;
+              return api("api/settings", { method: "POST", body: { pinned: nextPin } })
+                .catch(function () {})
+                .then(finishRestore);
+            }
+            return finishRestore();
+          }).catch(function (err) {
+            toast("恢复失败：" + err.message, true);
+          });
+        }
+      } : null;
+      toast("已删除「" + name.slice(0, 20) + "」", false, undoAct);
     });
-  }
+  }).catch(function (err) {
+    toast("删除失败：" + err.message, true);
+  });
 }
 
 /* 侧栏收起 / 展开，状态存在设置里，下次打开还是那样 */
@@ -1465,6 +1695,28 @@ function setSidebar(open) {
   $("#app").classList.toggle("side-off", !open);
   state.settings.sidebar = open;
   api("api/settings", { method: "POST", body: { sidebar: open } }).catch(function () {});
+}
+
+function lastAssistantModel(msgs) {
+  for (var i = (msgs || []).length - 1; i >= 0; i--) {
+    if (msgs[i] && msgs[i].role === "assistant" && msgs[i].model) return msgs[i].model;
+  }
+  return "";
+}
+
+function applyRememberedModel(conv) {
+  if (state.settings.rememberModel === false || !conv) return;
+  var targetId = conv.model || lastAssistantModel(conv.messages || []);
+  if (!targetId) return;
+  var hit = (state.models || []).find(function (m) { return m.id === targetId; });
+  if (!hit) return;
+  var efforts = Array.isArray(hit.efforts) ? hit.efforts : [];
+  var nextEffort = "";
+  if (conv.effort && efforts.indexOf(conv.effort) >= 0) nextEffort = conv.effort;
+  else if (state.settings.effort && efforts.indexOf(state.settings.effort) >= 0) nextEffort = state.settings.effort;
+  if (state.settings.model !== hit.id || state.settings.effort !== nextEffort) {
+    patchSettings({ model: hit.id, effort: nextEffort });
+  }
 }
 
 function openConversation(id) {
@@ -1475,6 +1727,7 @@ function openConversation(id) {
     state.convId = conv.id;
     state.title = conv.title || "新对话";
     state.messages = (conv.messages || []).map(normalizeMessage);
+    applyRememberedModel(conv);
     renderMessages();
     renderSessions();
     scrollBottom(true);
@@ -1507,27 +1760,39 @@ function normalizeMessage(m) {
   };
 }
 
+function serializeMessages(list) {
+  return (list || []).map(function (m) {
+    return {
+      role: m.role,
+      content: m.content || "",
+      reasoning: m.reasoning || "",
+      toolCalls: (m.toolCalls || []).map(function (c) {
+        return { id: c.id, name: c.name, args: c.args, result: c.result, isError: Boolean(c.isError) };
+      }),
+      files: (m.files || []).length ? m.files.map(function (f) {
+        return { name: f.name, type: f.type, kind: f.kind, size: f.size, data: f.data };
+      }) : undefined,
+      usage: m.usage ? Object.assign({}, m.usage) : undefined,
+      model: m.model || undefined,
+      stopped: m.stopped || undefined,
+      ms: m.ms || 0,
+      forageMs: m.forageMs || 0
+    };
+  });
+}
+
+function cloneMessages(list) {
+  return serializeMessages(list).map(normalizeMessage);
+}
+
 function persistConversation() {
   if (!state.messages.length) return Promise.resolve();
   var payload = {
     id: state.convId || undefined,
     title: state.title || undefined,
-    messages: state.messages.map(function (m) {
-      return {
-        role: m.role,
-        content: m.content || "",
-        reasoning: m.reasoning || "",
-        toolCalls: (m.toolCalls || []).map(function (c) {
-          return { id: c.id, name: c.name, args: c.args, result: c.result, isError: Boolean(c.isError) };
-        }),
-        files: (m.files || []).length ? m.files : undefined,
-        usage: m.usage || undefined,
-        model: m.model || undefined,
-        stopped: m.stopped || undefined,
-        ms: m.ms || 0,
-        forageMs: m.forageMs || 0
-      };
-    })
+    model: state.settings.model || undefined,
+    effort: state.settings.effort || undefined,
+    messages: serializeMessages(state.messages)
   };
   return api("api/conversations", { method: "POST", body: payload }).then(function (saved) {
     if (!saved) return;
@@ -1640,6 +1905,14 @@ function nearBottom(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_GAP;
 }
 
+function updateScrollBottomBtn() {
+  var btn = $("#scrollBottomBtn");
+  var box = $("#stream");
+  if (!btn || !box) return;
+  var overflow = box.scrollHeight > box.clientHeight + 80;
+  btn.hidden = !overflow || nearBottom(box);
+}
+
 // force=true：无条件回到底部并恢复跟随（发消息、切对话时用）
 // force=false：只有"还在跟随"时才滚。用户自己往上滑过就不再拽回来。
 function scrollBottom(force) {
@@ -1648,13 +1921,49 @@ function scrollBottom(force) {
   if (force) {
     state.follow = true;
     box.scrollTop = box.scrollHeight;
+    updateScrollBottomBtn();
     return;
   }
-  if (state.follow === false) return;
+  if (state.follow === false) {
+    updateScrollBottomBtn();
+    return;
+  }
   // 这里不要再判 nearBottom：流式输出每帧都在长高，"距底"天然会变大，
   // 实时判会把"正是自己在往下写"误判成"用户滚走了"，于是永远不跟。
   // follow 状态由 scroll / wheel / touchmove 那三个监听维护。
   box.scrollTop = box.scrollHeight;
+  updateScrollBottomBtn();
+}
+
+function updateConvStats() {
+  var elStats = $("#convStats");
+  var expBtn = $("#exportBtn");
+  var count = (state.messages || []).length;
+  if (expBtn) expBtn.hidden = !count;
+  if (!elStats) return;
+  if (!count) {
+    elStats.hidden = true;
+    elStats.textContent = "";
+    return;
+  }
+  var rounds = 0;
+  var promptSum = 0;
+  var compSum = 0;
+  var totalSum = 0;
+  state.messages.forEach(function (m) {
+    if (m.role === "user") rounds++;
+    if (m.role === "assistant" && m.usage) {
+      promptSum += Number(m.usage.prompt_tokens || 0);
+      compSum += Number(m.usage.completion_tokens || 0);
+      totalSum += Number(m.usage.total_tokens || 0) || (Number(m.usage.prompt_tokens || 0) + Number(m.usage.completion_tokens || 0));
+    }
+  });
+  var parts = [rounds + " 轮"];
+  if (totalSum > 0) parts.push(fmtNum(totalSum) + " tok");
+  elStats.textContent = parts.join(" · ");
+  elStats.title = "共 " + count + " 条消息（" + rounds + " 轮）"
+    + (totalSum > 0 ? ("\n输入 " + fmtNum(promptSum) + " · 输出 " + fmtNum(compSum) + " · 合计 " + fmtNum(totalSum) + " tokens") : "");
+  elStats.hidden = false;
 }
 
 function renderMessages() {
@@ -1664,6 +1973,8 @@ function renderMessages() {
   state.liveRefs.clear();
   if (!state.messages.length) {
     box.appendChild(emptyState());
+    updateConvStats();
+    updateScrollBottomBtn();
     return;
   }
   var lastAssistant = null;
@@ -1673,6 +1984,8 @@ function renderMessages() {
     if (msg.role === "assistant") lastAssistant = refs;
   });
   showLatestForage(lastAssistant);
+  updateConvStats();
+  updateScrollBottomBtn();
 }
 
 // 只有最新一轮显示"觅食"状态，翻回去看历史时不重复
@@ -1825,7 +2138,36 @@ function buildTurn(msg, animate) {
       bubble.appendChild(text);
     }
     root.appendChild(bubble);
-    return { root: root, msg: msg, label: label, meta: meta, body: bubble, dirty: false };
+
+    var uActions = el("div", { class: "turn-actions" });
+    var isDanglingLast = state.messages[state.messages.length - 1] === msg;
+    if (isDanglingLast && !state.busy) {
+      var resendBtn = el("button", { class: "mini", type: "button", text: "重发", title: "重新发送此条消息并生成回复" });
+      resendBtn.addEventListener("click", function () {
+        var idx = state.messages.indexOf(msg);
+        if (idx >= 0) resendFrom(idx);
+      });
+      uActions.appendChild(resendBtn);
+    }
+    var recallBtn = el("button", { class: "mini", type: "button", text: "撤回", title: "撤回此条及后续消息并回填到输入框" });
+    recallBtn.addEventListener("click", function () {
+      var idx = state.messages.indexOf(msg);
+      if (idx >= 0) recallTurn(idx);
+    });
+    uActions.appendChild(recallBtn);
+    if (msg.content) {
+      var uCopy = el("button", { class: "mini", type: "button", text: "复制", title: "复制消息文本" });
+      uCopy.addEventListener("click", function () { copyText(msg.content || ""); });
+      uActions.appendChild(uCopy);
+    }
+    var uFork = el("button", { class: "mini", type: "button", text: "分支", title: "保留至此处的上下文并派生新对话" });
+    uFork.addEventListener("click", function () {
+      var idx = state.messages.indexOf(msg);
+      if (idx >= 0) forkConversation(idx);
+    });
+    uActions.appendChild(uFork);
+    root.appendChild(uActions);
+    return { root: root, msg: msg, label: label, meta: meta, body: bubble, actions: uActions, dirty: false };
   }
 
   var think = el("details", { class: "think" },
@@ -1860,10 +2202,30 @@ function buildTurn(msg, animate) {
   if (msg.error) { err.textContent = msg.error; err.hidden = false; }
   root.appendChild(err);
 
-  var copy = el("button", { class: "mini", type: "button", text: "复制" });
+  var copy = el("button", { class: "mini", type: "button", text: "复制", title: "复制回复全文" });
   copy.addEventListener("click", function () { copyText(msg.content || ""); });
-  var actions = el("div", { class: "turn-actions" }, copy);
-  actions.hidden = !msg.content;
+  copy.hidden = !msg.content;
+
+  var regen = el("button", { class: "mini", type: "button", text: "重试", title: "用当前所选模型重新生成此回复" });
+  regen.addEventListener("click", function () {
+    var idx = state.messages.indexOf(msg);
+    if (idx >= 0) regenerateFrom(idx);
+  });
+
+  var forkBtn = el("button", { class: "mini", type: "button", text: "分支", title: "保留至此处的上下文并派生新对话" });
+  forkBtn.addEventListener("click", function () {
+    var idx = state.messages.indexOf(msg);
+    if (idx >= 0) forkConversation(idx);
+  });
+
+  var delReply = el("button", { class: "mini danger", type: "button", text: "删回复", title: "删除此条回复及后续轮次（可撤销）" });
+  delReply.addEventListener("click", function () {
+    var idx = state.messages.indexOf(msg);
+    if (idx >= 0) deleteAssistantTurn(idx);
+  });
+
+  var actions = el("div", { class: "turn-actions" }, copy, regen, forkBtn, delReply);
+  actions.hidden = Boolean(animate);
   root.appendChild(actions);
 
   // 这一轮的模型状态，压在这一侧消息的最底下（就是"复制"下面那一行）
@@ -1911,7 +2273,8 @@ function updateMeta(refs) {
   var calls = (msg.toolCalls || []).length;
   if (calls) parts.push(calls + " 次工具");
   refs.meta.textContent = parts.join(" · ");
-  refs.actions.hidden = !msg.content;
+  if (refs.copy) refs.copy.hidden = !msg.content;
+  if (refs.actions) refs.actions.hidden = Boolean(state.busy && state.messages[state.messages.length - 1] === msg);
   updateLabel(refs);
 }
 
@@ -2104,26 +2467,16 @@ function autoGrow() {
 function updateSend() {
   var btn = $("#send");
   var input = $("#input");
+  var stopRecall = $("#stopRecallBtn");
   $("#app").classList.toggle("busy", state.busy);
   btn.disabled = state.busy ? false : (!input.value.trim() && !(state.attachments || []).length);
   btn.setAttribute("aria-label", state.busy ? "停止生成" : "发送");
-  input.title = state.busy ? "生成中…（Esc 停止）" : "Enter 发送 · Shift+Enter 换行";
+  input.title = state.busy ? "生成中…（Esc 停止）" : "Enter 发送 · Shift+Enter 换行 · 空框 ↑ 撤回上条";
+  if (stopRecall) stopRecall.hidden = !state.busy;
 }
 
-function send() {
-  if (state.busy) { stop(); return; }
-  var input = $("#input");
-  var text = input.value.trim();
-  if (!text && !(state.attachments || []).length) return;
-  if (!state.settings.model) { toast("先选一个模型", true); return; }
-
-  var files = (state.attachments || []).map(function (f) {
-    return { name: f.name, type: f.type, kind: f.kind, size: f.size, data: f.data };
-  });
-  var userMsg = { role: "user", content: text, reasoning: "", toolCalls: [], files: files };
-  state.attachments = [];
-  renderAttachments();
-  var asstMsg = {
+function makeAssistantMessage() {
+  return {
     role: "assistant", content: "", reasoning: "", toolCalls: [],
     usage: null, ms: 0, error: "", model: state.settings.model, stopped: false,
     // 这一轮第一次收到文字的时刻，用来判断"一次性输出"时该用多快的流速
@@ -2131,39 +2484,22 @@ function send() {
     // 是否正处于"一次给一大段"的加速播放状态
     burstMode: false
   };
-  state.messages.push(userMsg, asstMsg);
+}
 
-  if (!state.convId && state.title === "新对话") {
-    state.title = text.replace(/\s+/g, " ").slice(0, 30);
-  }
-  // 草稿发了第一条消息：先把列表里那条的标题换成刚输入的内容（不用等服务器），
-  // 等保存成功再把它换成真正的对话条目（见 persistConversation）。
-  if (state.draft) {
-    state.draft.title = state.title;
-    state.draft.updated = Date.now();
-    renderSessions();
-  }
-
-  var box = $("#stream");
-  var empty = box.querySelector(".empty-state");
-  if (empty) box.removeChild(empty);
-  // 刚发出的两条消息带动画（从下往上冒 + 渐显）；重新打开对话时不动
-  box.appendChild(buildTurn(userMsg, true).root);
-  var refs = buildTurn(asstMsg, true);
-  box.appendChild(refs.root);
-
-  input.value = "";
-  autoGrow();
+function runAssistantStream(asstMsg, refs) {
   state.busy = true;
   state.stopped = false;
+  state.recalling = false;
   state.clientId = uid("c");
-  state.abort = new AbortController();
+  var myAbort = new AbortController();
+  state.abort = myAbort;
   updateSend();
+  updateConvStats();
   scrollBottom(true);
 
   var history = state.messages.filter(function (m) {
     if (m === asstMsg) return false;
-    if (m.role === "user") return Boolean(String(m.content || "").trim());
+    if (m.role === "user") return Boolean(String(m.content || "").trim()) || Boolean(m.files && m.files.length);
     return Boolean(m.content) || (m.toolCalls && m.toolCalls.length > 0);
   }).map(function (m) {
     // 上一轮的工具调用也带上，模型才知道它已经查过什么；服务端会把
@@ -2186,6 +2522,7 @@ function send() {
     model: state.settings.model,
     effort: state.settings.effort || "",
     system: state.settings.systemEnabled === false ? "" : (state.settings.system || ""),
+    systemEnabled: state.settings.systemEnabled !== false,
     temperature: Number(state.settings.temperature),
     maxTokens: Number(state.settings.maxTokens) || 0,
     useTools: (state.settings.mcp || []).length > 0,
@@ -2194,12 +2531,17 @@ function send() {
   var started = Date.now();
   forageBegin(refs); // 开始计时：从按下发送到这一轮结束，显示在这条回复的底部
 
-  streamChat(payload, function (evt) { handleEvent(evt, refs); }, state.abort.signal)
+  streamChat(payload, function (evt) {
+    if (state.abort !== myAbort || state.messages.indexOf(asstMsg) < 0) return;
+    handleEvent(evt, refs);
+  }, myAbort.signal)
     .then(function () {
+      if (state.abort !== myAbort || state.messages.indexOf(asstMsg) < 0) return;
       if (!asstMsg.ms) asstMsg.ms = Date.now() - started;
       finish(refs);
     })
     .catch(function (err) {
+      if (state.abort !== myAbort || state.messages.indexOf(asstMsg) < 0) return;
       if (err && (err.name === "AbortError" || state.stopped)) {
         asstMsg.stopped = true;
         if (!asstMsg.ms) asstMsg.ms = Date.now() - started;
@@ -2210,6 +2552,387 @@ function send() {
       }
       finish(refs);
     });
+}
+
+function send() {
+  if (state.busy) { stop(); return; }
+  var input = $("#input");
+  var text = input.value.trim();
+  if (!text && !(state.attachments || []).length) return;
+  if (!state.settings.model) { toast("先选一个模型", true); return; }
+
+  var files = (state.attachments || []).map(function (f) {
+    return { name: f.name, type: f.type, kind: f.kind, size: f.size, data: f.data };
+  });
+  var userMsg = { role: "user", content: text, reasoning: "", toolCalls: [], files: files };
+  state.attachments = [];
+  renderAttachments();
+  var asstMsg = makeAssistantMessage();
+  state.messages.push(userMsg, asstMsg);
+
+  if (!state.convId && state.title === "新对话") {
+    state.title = text
+      ? text.replace(/\s+/g, " ").slice(0, 30)
+      : ((files[0] && files[0].name) ? files[0].name.slice(0, 30) : "附件对话");
+  }
+  // 草稿发了第一条消息：先把列表里那条的标题换成刚输入的内容（不用等服务器），
+  // 等保存成功再把它换成真正的对话条目（见 persistConversation）。
+  if (state.draft) {
+    state.draft.title = state.title;
+    state.draft.updated = Date.now();
+    renderSessions();
+  }
+
+  var box = $("#stream");
+  var empty = box.querySelector(".empty-state");
+  if (empty) box.removeChild(empty);
+  // 若上一条是孤立用户消息（例如删掉回复后又发了新消息），先刷新掉旧的"重发"按钮
+  var prevTurns = box.querySelectorAll(".turn.user");
+  if (prevTurns.length) {
+    var prevResend = prevTurns[prevTurns.length - 1].querySelector(".turn-actions .mini");
+    if (prevResend && prevResend.textContent === "重发") prevResend.remove();
+  }
+  // 刚发出的两条消息带动画（从下往上冒 + 渐显）；重新打开对话时不动
+  box.appendChild(buildTurn(userMsg, true).root);
+  var refs = buildTurn(asstMsg, true);
+  box.appendChild(refs.root);
+
+  input.value = "";
+  autoGrow();
+  runAssistantStream(asstMsg, refs);
+}
+
+/* ================= 撤回 / 撤销 / 重试 / 分支 / 导出 ================= */
+
+function abortActiveStreamForMutation() {
+  if (!state.busy) return;
+  state.recalling = true;
+  state.busy = false;
+  state.stopped = true;
+  var clientId = state.clientId;
+  api("api/chat/stop", { method: "POST", body: { clientId: clientId, id: clientId } }).catch(function () {});
+  if (state.abort) {
+    try { state.abort.abort(); } catch (e) { /* 已结束 */ }
+  }
+  state.abort = null;
+  forageClearTimers();
+  pumpQueue.clear();
+  state.liveRefs.clear();
+  updateSend();
+}
+
+function captureUndoSnapshot() {
+  var id = state.convId;
+  var pinned = (state.settings.pinned || []).slice();
+  var pinIndex = id ? pinned.indexOf(id) : -1;
+  return {
+    convId: id,
+    title: state.title,
+    messages: cloneMessages(state.messages),
+    draft: state.draft ? Object.assign({}, state.draft) : null,
+    inputVal: $("#input") ? $("#input").value : "",
+    attachments: (state.attachments || []).map(function (f) { return Object.assign({}, f); }),
+    model: state.settings.model || "",
+    effort: state.settings.effort || "",
+    pinIndex: pinIndex
+  };
+}
+
+function restoreUndoSnapshot(snap, message) {
+  if (!snap) return;
+  if (state.busy) abortActiveStreamForMutation();
+  state.convId = snap.convId;
+  state.title = snap.title || "新对话";
+  state.messages = cloneMessages(snap.messages);
+  state.draft = snap.draft ? Object.assign({}, snap.draft) : null;
+  state.attachments = (snap.attachments || []).map(function (f) { return Object.assign({}, f); });
+  var input = $("#input");
+  if (input) {
+    input.value = snap.inputVal || "";
+    autoGrow();
+  }
+  renderAttachments();
+  renderMessages();
+  renderSessions();
+  updateSend();
+
+  if (state.messages.length > 0) {
+    persistConversation().then(function () {
+      if (snap.pinIndex >= 0 && state.convId) {
+        var nextPin = (state.settings.pinned || []).filter(function (x) { return x !== state.convId; });
+        nextPin.splice(Math.min(snap.pinIndex, nextPin.length), 0, state.convId);
+        state.settings.pinned = nextPin;
+        api("api/settings", { method: "POST", body: { pinned: nextPin } })
+          .catch(function () {})
+          .then(function () { loadConversations(); });
+      }
+    });
+  }
+  toast(message || "已撤销", false);
+}
+
+function syncConversationAfterMutation(prevConvId) {
+  if (state.messages.length > 0) {
+    return persistConversation();
+  }
+  if (prevConvId) {
+    state.convId = null;
+    state.title = "新对话";
+    state.draft = { id: DRAFT_ID, title: "新对话", updated: Date.now() };
+    renderSessions();
+    var pinned = (state.settings.pinned || []).filter(function (x) { return x !== prevConvId; });
+    state.settings.pinned = pinned;
+    api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
+    return api("api/conversations/" + encodeURIComponent(prevConvId), { method: "DELETE" })
+      .catch(function () {})
+      .then(function () { return loadConversations(); });
+  }
+  if (!state.draft) state.draft = { id: DRAFT_ID, title: "新对话", updated: Date.now() };
+  state.title = "新对话";
+  renderSessions();
+  return Promise.resolve();
+}
+
+// 撤回某条用户消息及其后续全部轮次，并将该条消息的文本与附件回填到输入框
+function recallTurn(userIndex) {
+  var target = state.messages[userIndex];
+  if (!target || target.role !== "user") return;
+  var snap = captureUndoSnapshot();
+  if (state.busy) abortActiveStreamForMutation();
+
+  state.messages = state.messages.slice(0, userIndex);
+  var input = $("#input");
+  input.value = target.content || "";
+  state.attachments = (target.files || []).map(function (f) {
+    return { name: f.name, type: f.type, kind: f.kind, size: f.size, data: f.data };
+  });
+  renderAttachments();
+  autoGrow();
+  renderMessages();
+  updateSend();
+  syncConversationAfterMutation(snap.convId);
+
+  try {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  } catch (e) { /* 忽略 */ }
+
+  var removedCount = snap.messages.length - userIndex;
+  toast(
+    removedCount > 2 ? ("已撤回 " + removedCount + " 条消息并回填到输入框") : "已撤回并回填到输入框",
+    false,
+    { label: "撤销", onClick: function () { restoreUndoSnapshot(snap, "已撤销撤回"); } }
+  );
+}
+
+// 停止正在进行的生成并撤回最后一条用户消息到输入框（也支持 Ctrl+Shift+Backspace）
+function stopAndRecall() {
+  var idx = -1;
+  for (var i = state.messages.length - 1; i >= 0; i--) {
+    if (state.messages[i] && state.messages[i].role === "user") { idx = i; break; }
+  }
+  if (idx < 0) {
+    toast("当前没有可撤回的消息", false);
+    return;
+  }
+  recallTurn(idx);
+}
+
+// 删除某条助手回复及其后续轮次（支持撤销）
+function deleteAssistantTurn(asstIndex) {
+  var target = state.messages[asstIndex];
+  if (!target || target.role !== "assistant") return;
+  var snap = captureUndoSnapshot();
+  if (state.busy) abortActiveStreamForMutation();
+
+  state.messages = state.messages.slice(0, asstIndex);
+  renderMessages();
+  updateSend();
+  syncConversationAfterMutation(snap.convId);
+  toast("已删除回复", false, {
+    label: "撤销",
+    onClick: function () { restoreUndoSnapshot(snap, "已恢复回复"); }
+  });
+}
+
+// 用当前模型重新生成某条助手回复（保留该条之前的上下文）
+function regenerateFrom(asstIndex) {
+  if (state.busy) { toast("正在生成，先停止再重新生成", true); return; }
+  var target = state.messages[asstIndex];
+  if (!target || target.role !== "assistant") return;
+  if (!state.settings.model) { toast("先选一个模型", true); return; }
+  var hasUserBefore = state.messages.slice(0, asstIndex).some(function (m) { return m.role === "user"; });
+  if (!hasUserBefore) { toast("前面没有可重试的用户消息", true); return; }
+
+  var snap = captureUndoSnapshot();
+  state.messages = state.messages.slice(0, asstIndex);
+  var asstMsg = makeAssistantMessage();
+  state.messages.push(asstMsg);
+
+  renderMessages();
+  // 找到刚渲染好的那条助手节点并替换为带入场动画的 live refs
+  var box = $("#stream");
+  if (box.lastChild) box.removeChild(box.lastChild);
+  var refs = buildTurn(asstMsg, true);
+  box.appendChild(refs.root);
+
+  toast("正在用 " + modelLabel(currentModel()) + " 重新生成…", false, {
+    label: "撤销",
+    onClick: function () { restoreUndoSnapshot(snap, "已恢复原回复"); }
+  });
+  runAssistantStream(asstMsg, refs);
+}
+
+// 孤立用户消息（例如删掉回复后）一键重新触发生成
+function resendFrom(userIndex) {
+  if (state.busy) { toast("正在生成，请先停止", true); return; }
+  var target = state.messages[userIndex];
+  if (!target || target.role !== "user") return;
+  if (!state.settings.model) { toast("先选一个模型", true); return; }
+
+  state.messages = state.messages.slice(0, userIndex + 1);
+  var asstMsg = makeAssistantMessage();
+  state.messages.push(asstMsg);
+
+  renderMessages();
+  var box = $("#stream");
+  if (box.lastChild) box.removeChild(box.lastChild);
+  var refs = buildTurn(asstMsg, true);
+  box.appendChild(refs.root);
+  runAssistantStream(asstMsg, refs);
+}
+
+// 从任意消息节点派生一个独立的新对话
+function forkConversation(uptoIndex) {
+  if (state.busy) { toast("正在生成，先停止再创建分支", true); return; }
+  if (uptoIndex < 0 || uptoIndex >= state.messages.length) return;
+  var sliced = serializeMessages(state.messages.slice(0, uptoIndex + 1));
+  if (!sliced.length) return;
+  var baseTitle = String(state.title || "新对话").replace(/\s*·\s*分支\d*$/, "").slice(0, 72);
+  var forkTitle = baseTitle + " · 分支";
+  api("api/conversations", {
+    method: "POST",
+    body: {
+      title: forkTitle,
+      model: state.settings.model || undefined,
+      effort: state.settings.effort || undefined,
+      messages: sliced
+    }
+  }).then(function (saved) {
+    if (!saved || !saved.id) return;
+    state.convId = saved.id;
+    state.title = saved.title || forkTitle;
+    state.messages = (saved.messages || []).map(normalizeMessage);
+    state.draft = null;
+    renderMessages();
+    scrollBottom(true);
+    return loadConversations().then(function () {
+      toast("已创建分支对话「" + state.title.slice(0, 20) + "」");
+    });
+  }).catch(function (err) {
+    toast("创建分支失败：" + err.message, true);
+  });
+}
+
+function formatMarkdownExport(includeMeta) {
+  var lines = [];
+  lines.push("# " + (state.title || "新对话"));
+  lines.push("");
+  lines.push("> 导出时间：" + new Date().toLocaleString());
+  lines.push("");
+  (state.messages || []).forEach(function (m) {
+    if (m.role === "user") {
+      lines.push("## 你");
+      lines.push("");
+      if (m.files && m.files.length) {
+        lines.push(m.files.map(function (f) { return "- 附件：`" + (f.name || "文件") + "`"; }).join("\n"));
+        lines.push("");
+      }
+      if (m.content) {
+        lines.push(m.content);
+        lines.push("");
+      }
+    } else {
+      lines.push("## " + (turnLabelFor(m) || "助手"));
+      lines.push("");
+      if (includeMeta && m.reasoning) {
+        lines.push("<details>");
+        lines.push("<summary>思考过程</summary>");
+        lines.push("");
+        lines.push(m.reasoning);
+        lines.push("");
+        lines.push("</details>");
+        lines.push("");
+      }
+      if (includeMeta && m.toolCalls && m.toolCalls.length) {
+        m.toolCalls.forEach(function (c) {
+          lines.push("<details>");
+          lines.push("<summary>工具调用：" + (c.name || "tool") + (c.isError ? "（失败）" : "") + "</summary>");
+          lines.push("");
+          if (c.args !== undefined && c.args !== "") {
+            lines.push("```json");
+            lines.push(prettyArgs(c.args));
+            lines.push("```");
+          }
+          if (c.result) {
+            lines.push("");
+            lines.push("```text");
+            lines.push(String(c.result));
+            lines.push("```");
+          }
+          lines.push("");
+          lines.push("</details>");
+          lines.push("");
+        });
+      }
+      if (m.content) {
+        lines.push(m.content);
+        lines.push("");
+      }
+      if (m.error) {
+        lines.push("> 错误：" + m.error);
+        lines.push("");
+      }
+    }
+    lines.push("---");
+    lines.push("");
+  });
+  return lines.join("\n").replace(/\n---\n\s*$/, "\n");
+}
+
+function downloadFile(filename, text, mime) {
+  try {
+    var blob = new Blob([text], { type: mime || "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    toast("已导出 " + filename);
+  } catch (err) {
+    toast("导出失败：" + (err && err.message ? err.message : err), true);
+  }
+}
+
+function exportConversationFile(format) {
+  if (!state.messages.length) { toast("当前没有可导出的对话内容", true); return; }
+  var safeName = String(state.title || "chat").replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 60) || "chat";
+  if (format === "json") {
+    var obj = {
+      id: state.convId || null,
+      title: state.title || "新对话",
+      exportedAt: new Date().toISOString(),
+      model: state.settings.model || "",
+      effort: state.settings.effort || "",
+      messages: serializeMessages(state.messages)
+    };
+    downloadFile(safeName + ".json", JSON.stringify(obj, null, 2), "application/json;charset=utf-8");
+    return;
+  }
+  downloadFile(safeName + ".md", formatMarkdownExport(state.exportIncludeMeta), "text/markdown;charset=utf-8");
 }
 
 function handleEvent(evt, refs) {
@@ -2411,6 +3134,7 @@ function finish(refs) {
   state.liveRefs.delete(refs);
   updateMeta(refs);
   updateSend();
+  updateConvStats();
   scrollBottom(false);
   persistConversation();
 
@@ -2461,7 +3185,10 @@ function dropBlankDraft() {
   return false;
 }
 
+var uiBound = false;
 function bindUI() {
+  if (uiBound) return;
+  uiBound = true;
   var input = $("#input");
 
   input.addEventListener("input", function () {
@@ -2473,10 +3200,66 @@ function bindUI() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       send();
+      return;
+    }
+    // 空输入框按 ↑：快捷撤回并编辑最近一条用户消息
+    if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+      && !e.isComposing && e.keyCode !== 229 && !state.busy
+      && !input.value && !(state.attachments || []).length && state.messages.length) {
+      var lastUserIdx = -1;
+      for (var i = state.messages.length - 1; i >= 0; i--) {
+        if (state.messages[i] && state.messages[i].role === "user") { lastUserIdx = i; break; }
+      }
+      if (lastUserIdx >= 0) {
+        e.preventDefault();
+        recallTurn(lastUserIdx);
+      }
     }
   });
 
   $("#send").addEventListener("click", function () { if (state.busy) stop(); else send(); });
+  var stopRecall = $("#stopRecallBtn");
+  if (stopRecall) stopRecall.addEventListener("click", stopAndRecall);
+  var scrollBtn = $("#scrollBottomBtn");
+  if (scrollBtn) scrollBtn.addEventListener("click", function () { scrollBottom(true); });
+  var toastAct = $("#toastAct");
+  if (toastAct) {
+    toastAct.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var fn = toastActionFn;
+      state.lastUndo = null;
+      hideToast();
+      if (typeof fn === "function") fn();
+    });
+  }
+
+  var searchInput = $("#sessionSearch");
+  var searchClear = $("#sessionSearchClear");
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      state.searchQuery = searchInput.value;
+      if (searchClear) searchClear.hidden = !searchInput.value;
+      renderSessions();
+    });
+    searchInput.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && searchInput.value) {
+        e.stopPropagation();
+        searchInput.value = "";
+        state.searchQuery = "";
+        if (searchClear) searchClear.hidden = true;
+        renderSessions();
+      }
+    });
+  }
+  if (searchClear) {
+    searchClear.addEventListener("click", function () {
+      if (searchInput) { searchInput.value = ""; searchInput.focus(); }
+      state.searchQuery = "";
+      searchClear.hidden = true;
+      renderSessions();
+    });
+  }
+
   $("#newSession").addEventListener("click", newChat);
   $("#sideToggle").addEventListener("click", function () {
     setSidebar($("#app").classList.contains("side-off"));
@@ -2493,18 +3276,24 @@ function bindUI() {
   $("#stream").addEventListener("scroll", function () {
     var box = $("#stream");
     state.follow = nearBottom(box);
+    updateScrollBottomBtn();
   }, { passive: true });
 
   // 滚轮/触摸是最直接的"用户想往上翻"的意图，比 scroll 事件更早也更准
   $("#stream").addEventListener("wheel", function (e) {
     if (e.deltaY < 0) state.follow = false;
     else if (nearBottom($("#stream"))) state.follow = true;
+    updateScrollBottomBtn();
   }, { passive: true });
   $("#stream").addEventListener("touchmove", function () {
     if (!nearBottom($("#stream"))) state.follow = false;
+    updateScrollBottomBtn();
   }, { passive: true });
   bindScrollBarDrag();
-  window.addEventListener("resize", paintScrollBar);
+  window.addEventListener("resize", function () {
+    paintScrollBar();
+    updateScrollBottomBtn();
+  });
 
   $("#systemInput").addEventListener("input", function (e) {
     patchSettings({ system: e.target.value });
@@ -2583,6 +3372,15 @@ function bindUI() {
       node.hidden = !on || !body || !body.textContent;
     });
   });
+
+  var rememberEl = $("#rememberModel");
+  if (rememberEl) {
+    rememberEl.addEventListener("click", function (e) {
+      var on = e.currentTarget.getAttribute("aria-checked") !== "true";
+      e.currentTarget.setAttribute("aria-checked", on ? "true" : "false");
+      patchSettings({ rememberModel: on });
+    });
+  }
 
   $("#checkTools").addEventListener("click", checkTools);
 

@@ -361,3 +361,52 @@ test("finish() renders a reply that arrived in one chunk", () => {
   // 不能只判 .md-stable：整段一次到达时那个结构根本不存在
   expect(app).toMatch(/else if \(refs\.body && refs\.msg\.content\) renderMarkdown\(refs\.body, refs\.msg\.content\)/)
 })
+
+// ---------- enhanced fork tests ----------
+
+test("settings persist systemEnabled and rememberModel", async () => {
+  const h = { ...json, origin: "null", "x-magpie-chat-token": token }
+  const saved = JSON.parse((await raw("POST", "/api/settings", h, { system: "SECRET_SYS", systemEnabled: false, rememberModel: false })).body)
+  expect(saved.systemEnabled).toBe(false)
+  expect(saved.rememberModel).toBe(false)
+  const back = JSON.parse((await raw("GET", "/api/settings", h)).body)
+  expect(back.systemEnabled).toBe(false)
+  expect(back.rememberModel).toBe(false)
+  // restore defaults
+  await raw("POST", "/api/settings", h, { system: "", systemEnabled: true, rememberModel: true })
+})
+
+test("POST /api/chat respects systemEnabled=false in request body", async () => {
+  const h = { ...json, origin: "null", "x-magpie-chat-token": token }
+  await raw("POST", "/api/settings", h, { system: "SHOULD_NOT_APPEAR", systemEnabled: true })
+  const res = await raw("POST", "/api/chat", h, {
+    model: "fake/model",
+    system: "SHOULD_NOT_APPEAR",
+    systemEnabled: false,
+    messages: [{ role: "user", content: "ping" }]
+  })
+  expect(res.status).toBe(200)
+  const sent = seen.at(-1).body.messages
+  expect(sent.some((m) => m.role === "system" && String(m.content).includes("SHOULD_NOT_APPEAR"))).toBe(false)
+  await raw("POST", "/api/settings", h, { system: "", systemEnabled: true })
+})
+
+test("conversations preserve model, effort, restoreUpdated, and attachment preview", async () => {
+  const h = { ...json, origin: "null", "x-magpie-chat-token": token }
+  const ts = 1700000000000
+  const saved = JSON.parse((await raw("POST", "/api/conversations", h, {
+    title: "img-only",
+    model: "fake/model",
+    effort: "high",
+    restoreUpdated: ts,
+    messages: [{ role: "user", content: "", files: [{ name: "a.png", kind: "image", data: "data:image/png;base64,AA==" }] }]
+  })).body)
+  expect(saved.model).toBe("fake/model")
+  expect(saved.effort).toBe("high")
+  expect(saved.updated).toBe(ts)
+  const list = JSON.parse((await raw("GET", "/api/conversations", h)).body)
+  const row = list.items.find((c) => c.id === saved.id)
+  expect(row.model).toBe("fake/model")
+  expect(row.preview).toBe("[附件]")
+  expect(row.count).toBe(1)
+})

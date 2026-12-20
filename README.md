@@ -1,8 +1,32 @@
-# @magpie-community/page-chat
+# @magpie-community/page-chat (Enhanced Fork)
 
 A chat page in [magpie](https://usemagpie.ai)'s window. Talk to magpie's own models with your MCP servers, instructions and skills, with images and LaTeX, without starting an agent.
 
-Made by **Magic_zero** ([Magiczerowxy](https://github.com/Magiczerowxy)), from [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat) (0.1.21). This package is that code, with the changes listed under [Changes from the original](#changes-from-the-original).
+Based on **Magic_zero** ([Magiczerowxy](https://github.com/Magiczerowxy))'s [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat) (0.1.22). This fork retains the original plugin ID (`@magpie-community/page-chat` / `magpie-chat`) so it can directly replace the upstream plugin, and adds conversation recall, undo, regenerate, branching, search, export, and bug fixes.
+
+> **AI Assistance Note / AI 辅助说明**：本 Fork 中新增的全部功能改进、文档更新与测试用例均由 **AI（Antigravity / Gemini）** 在用户确认方案后协助设计并编码完成。原项目版权与基础架构归原作者 [Magiczerowxy](https://github.com/Magiczerowxy) 所有（MIT License）。
+
+## Enhancements in this Fork / 本 Fork 新增改进
+
+### 1. 对话撤回与消息流控制
+- **撤回并重新编辑（Recall）**：每条用户消息均提供「撤回」按钮，撤回该条消息及后续轮次，并将原文字与**附件**自动回填到底部输入框以便修改重发；在空输入框按 `↑` 键可一键撤回最近一条用户消息。
+- **生成中「停止并撤回」**：模型正在回复时，输入栏底部出现「停止并撤回」按钮（或按 `Ctrl+Shift+Backspace`），一键中止生成并将刚发出的消息回填到输入框。
+- **删除回复与重发**：每条助手回复支持「删回复」；删除后如果最后一条是用户消息，会自动出现「重发」按钮。
+- **防误触撤销（Undo）**：撤回消息、删除回复或删除左侧历史对话后，底部提示栏会弹出「撤销」按钮（也可按 `Alt+Z` 快捷恢复），可完整恢复原消息内容、附件、置顶状态与原有排序。
+- **重新生成 / 换模型重试（Regenerate）**：每条助手回复（包括失败或被中止的回复）均支持点击「重试」，使用当前所选模型和思考强度重新生成该轮回复，且同样支持撤销回退。
+- **任意节点派生新对话（Fork / 分支）**：在任意一条用户或助手消息点击「分支」，即可保留至此处的上下文并创建一个独立的新对话，不影响原对话记录。
+
+### 2. 日常易用性增强
+- **代码块与用户消息一键复制**：每个折叠代码块头部新增「复制」按钮（不触发折叠）；用户消息同样支持一键复制。
+- **对话搜索 & 模型弹窗搜索**：左侧历史对话顶部新增搜索框（按标题、预览、模型名实时筛选）；模型选择弹窗新增顶部搜索框，输入关键词后按 `Enter` 可快速选中第一项。
+- **对话导出（Markdown / JSON）**：输入栏左下角新增导出菜单，支持「复制为 Markdown」「下载 `.md`」「下载 `.json`」，并可勾选是否包含思考过程与 MCP 工具调用详情。
+- **轮数与 Token 统计 + 会话模型记忆**：输入框左下角显示当前对话轮数与累计 token（悬停查看输入/输出明细）；设置栏新增「切换对话记住模型」开关，打开历史对话时自动切回该对话上次使用的模型与思考强度。
+- **回到底部按钮 & 快捷键**：向上翻阅长对话时右下角浮现「回到底部」按钮；内置 `Alt+N`（新建）、`Alt+K`（搜索对话）、`Alt+B`（收起/展开左侧栏）、`Alt+,`（收起/展开设置栏）、`Alt+Z`（撤销）、`Ctrl+Shift+Backspace`（停止并撤回）、空输入框 `↑`（撤回上条）等快捷键，并在设置栏底部提供速查列表。
+
+### 3. 原版隐性问题修复
+- **修复「使用系统提示词」开关未持久化与未生效问题**：`lib/server.mjs` 的 `DEFAULTS` / `cleanSettings()` 现已正确保留 `systemEnabled`，且 `/api/chat` 会优先遵循请求中携带的 `system` / `systemEnabled`。
+- **修复纯图片/纯附件消息历史丢失**：前端组装多轮 `history` 时不再过滤掉没有文字但包含附件的用户消息；纯附件首轮也会自动生成合理标题与列表预览。
+- **修复 `bootRetry` 重复绑定事件**：避免服务启动较慢触发重试时重复注册 UI 事件监听器。
 
 ![Chat inside magpie's window](https://raw.githubusercontent.com/Magiczerowxy/magpie-chat/main/screenshots/23-math-and-layout.png)
 
@@ -81,7 +105,9 @@ The launcher and the service both read it. Change it if something else holds 347
 ## Test
 
 ```sh
-bun test packages/chat
+node --test test/enhanced.test.mjs
+# or with Bun:
+bun test
 ```
 
 The test starts the service on a free port against a fake gateway, in a temporary config folder.

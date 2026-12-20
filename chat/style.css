@@ -217,6 +217,49 @@ input, textarea { font: inherit; color: inherit; }
 }
 .sessions-head .sessions-title { margin-right: auto; }
 
+/* 侧栏对话搜索框 */
+.sessions-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 8px 6px;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--muted);
+  transition: border-color .14s;
+}
+.sessions-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--fg);
+}
+.sessions-search .s-ico { flex: none; opacity: .7; margin-right: 5px; }
+.sessions-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-size: 12px;
+  color: var(--fg);
+}
+.sessions-search input::placeholder { color: var(--faint); }
+.sessions-search .s-clear {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+.sessions-search .s-clear:hover { background: var(--pill); color: var(--fg); }
+
 /* 开关图标：展开时指左（收起），收起时指右（展开） */
 .sessions-head .ico-out { display: none; }
 .app.side-off .sessions-head .ico-in { display: none; }
@@ -487,6 +530,53 @@ input, textarea { font: inherit; color: inherit; }
 .pop-model { width: 300px; max-height: 380px; }
 .pop-effort { width: 180px; }
 
+/* 模型选择器内搜索框与导出菜单 */
+.pop-search-wrap {
+  position: sticky;
+  top: -4px;
+  z-index: 2;
+  padding: 4px 2px 6px;
+  margin: -4px -2px 2px;
+  background: var(--pop-bg);
+  border-bottom: 1px solid var(--line-2);
+}
+.pop-search {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 12px;
+  outline: none;
+}
+.pop-search:focus { border-color: var(--accent); }
+.pop-search::placeholder { color: var(--faint); }
+.pop-list { display: flex; flex-direction: column; gap: 1px; }
+#exportPop {
+  width: max-content;
+  min-width: 196px;
+}
+.pop-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line-2);
+}
+.pop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.pop-toggle:hover { background: var(--sel); color: var(--fg); }
+.pop-toggle .tick { margin-left: auto; }
+
 /* 设置 popover */
 .pop.settings {
   width: min(320px, calc(100vw - 32px));
@@ -697,6 +787,23 @@ input, textarea { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .scroll-bar, .scroll-bar > i { transition: none; }
 }
+
+/* 悬浮回到底部按钮 */
+.scroll-bottom-btn {
+  position: absolute;
+  right: 22px;
+  bottom: 12px;
+  z-index: 12;
+  width: 28px;
+  height: 28px;
+  background: var(--pop-bg);
+  border: 1px solid var(--line);
+  box-shadow: var(--seg-edge);
+  color: var(--fg-2);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.scroll-bottom-btn:hover { background: var(--card); color: var(--fg); }
 
 /* 消息列也收一点，读起来不至于一屏 200 个字 */
 /* 会话内容列：宽度由设置里的滑条控制（--conv-w），默认 980px；
@@ -936,17 +1043,30 @@ input, textarea { font: inherit; color: inherit; }
   font-size: 12px;
 }
 
-.turn-actions { display: flex; gap: 6px; margin-top: 1px; }
+.turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  opacity: .72;
+  transition: opacity .14s ease;
+}
+.turn:hover .turn-actions,
+.turn:focus-within .turn-actions { opacity: 1; }
 
 .mini {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
   font-size: 11px;
-  color: var(--faint);
+  color: var(--muted);
+  transition: background .12s, color .12s;
 }
 
-.mini:hover { background: var(--pill); color: var(--fg-2); }
+.mini:hover { background: var(--pill); color: var(--fg); }
+.mini.danger:hover { background: var(--red-soft); color: var(--red); }
+.mini:disabled { opacity: .45; pointer-events: none; }
 
 /* ---------- 模型状态提示（觅食中 / 找到食物 / 没找到） ----------
    跟在每一条模型回复的底部，不悬浮在输入框那边。 */
@@ -1068,6 +1188,45 @@ input, textarea { font: inherit; color: inherit; }
 .field-foot { display: flex; align-items: center; gap: 6px; min-height: 24px; position: relative; top: 4px; }
 #attachBtn { margin-left: -4px; }
 #send { margin-right: -4px; }
+.conv-stats {
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pill.stop-recall {
+  background: var(--red-soft);
+  color: var(--red);
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.pill.stop-recall:hover {
+  background: color-mix(in srgb, var(--red) 18%, var(--card));
+  color: var(--red);
+}
+/* 快捷键说明列表 */
+.kbd-list { display: flex; flex-direction: column; gap: 4px; }
+.kbd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.kbd-row kbd {
+  font-family: var(--code);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--muted);
+  white-space: nowrap;
+}
 /* 模型、思考、发送都贴在右下角，设置在最左 */
 
 
@@ -1352,6 +1511,16 @@ input, textarea { font: inherit; color: inherit; }
   user-select: none;
 }
 .md pre.collapsible > .code-head .grow { flex: 1 1 auto; }
+.md pre.collapsible > .code-head .code-copy {
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: var(--font);
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.md pre.collapsible > .code-head .code-copy:hover { background: var(--pill); color: var(--fg); }
 .md pre.collapsible > .code-head .caret { transition: transform .15s; }
 .md pre.collapsible.collapsed { max-height: 24px; overflow: hidden; }
 .md pre.collapsible.collapsed > .code-head { border-bottom: 0; }
@@ -1364,6 +1533,9 @@ input, textarea { font: inherit; color: inherit; }
   left: 50%;
   bottom: 132px;
   transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   pointer-events: none;
   max-width: min(520px, calc(100vw - 32px));
   padding: 7px 12px;
@@ -1377,6 +1549,19 @@ input, textarea { font: inherit; color: inherit; }
   color: var(--fg);
   z-index: 60;
 }
+.toast.has-act { pointer-events: auto; }
+.toast-act {
+  flex: none;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.toast-act:hover { filter: brightness(.95); }
 
 .toast.err { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); }
 
@@ -1384,6 +1569,7 @@ input, textarea { font: inherit; color: inherit; }
 @media (max-width: 760px) {
   .sessions { width: 148px; flex-basis: 148px; }
   .pill { max-width: 150px; }
+  .conv-stats { display: none; }
   .stream, .toolbar, .composer { padding-left: 10px; padding-right: 10px; }
   .pop.right { right: 8px; }
   .pop.right2 { right: 38px; }
