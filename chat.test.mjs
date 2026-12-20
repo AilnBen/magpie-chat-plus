@@ -180,9 +180,11 @@ test("the chat UI sends the token on every API call", () => {
 test("the plugin starts nothing on import and serves the option's port", async () => {
   const mod = await import("./index.mjs")
   expect(typeof mod.default.server).toBe("function")
+  expect(mod.default.id).toBe("magpie-chat-plus")
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))
-  expect(pkg.name).toBe("@magpie-community/page-chat")
+  expect(pkg.name).toBe("magpie-chat-plus")
   expect(pkg.magpie.page.file).toBe("page/index.html")
+  expect(pkg.magpie.page.title).toBe("Chat+")
   expect(pkg.scripts?.postinstall).toBeUndefined()
   expect(pkg.scripts?.install).toBeUndefined()
   expect(pkg.scripts?.preinstall).toBeUndefined()
@@ -229,9 +231,9 @@ test("the launcher goes to magpie web's path when the bridge offers one, else to
   // the desktop window, and a magpie from before magpie.service
   expect(await boot({ ready, options, service: "" })).toStartWith("http://127.0.0.1:3999/?theme=dark")
   expect(await boot({ ready, options })).toStartWith("http://127.0.0.1:3999/?")
-  expect(await boot(undefined)).toBe("http://127.0.0.1:3477/?")
+  expect(await boot(undefined)).toBe("http://127.0.0.1:3478/?")
   // only an http(s) address is followed
-  expect(await boot({ ready, service: "javascript:alert(1)" })).toStartWith("http://127.0.0.1:3477/?")
+  expect(await boot({ ready, service: "javascript:alert(1)" })).toStartWith("http://127.0.0.1:3478/?")
 })
 
 test("opened from another machine, the launcher takes magpie web's path, and explains the tunnel only without one", async () => {
@@ -318,7 +320,7 @@ test("composeSystem drops the user prompt when systemEnabled is false", async ()
 test("stdio MCP servers get a workspace of their own", async () => {
   const { workspaceDir } = await import("./lib/mcp.mjs")
   const dir = workspaceDir()
-  expect(dir).toContain("magpie-chat")
+  expect(dir).toContain("magpie-chat-plus")
   expect(dir).toContain("workspace")
   expect(existsSync(dir)).toBe(true)
 })

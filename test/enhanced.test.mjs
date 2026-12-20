@@ -129,12 +129,22 @@ test("security & portability: chat UI keeps relative URLs, exactly 2 fetch calls
   assert.match(app, /else if \(refs\.body && refs\.msg\.content\) renderMarkdown\(refs\.body, refs\.msg\.content\)/);
 });
 
-test("plugin manifest preserves original plugin ID and page entry", () => {
+test("plugin manifest declares standalone magpie-chat-plus metadata for marketplace coexistence", async () => {
+  const mod = await import("../index.mjs");
+  assert.equal(mod.default.id, "magpie-chat-plus");
+  assert.equal(typeof mod.default.server, "function");
   const pkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
-  assert.equal(pkg.name, "@magpie-community/page-chat");
+  assert.equal(pkg.name, "magpie-chat-plus");
+  assert.equal(pkg.magpie.page.title, "Chat+");
+  assert.equal(pkg.magpie.page.titles.zh, "对话+");
   assert.equal(pkg.magpie.page.file, "page/index.html");
-  assert.deepEqual(pkg.magpie.page.service, { port: pkg.magpie.options.port, option: "port" });
+  assert.equal(pkg.magpie.options.port, 3478);
+  assert.deepEqual(pkg.magpie.page.service, { port: 3478, option: "port" });
+  assert.ok(pkg.keywords.includes("magpie-plugin"));
   assert.equal(pkg.scripts?.postinstall, undefined);
+  const ping = JSON.parse((await raw("GET", "/api/ping")).body);
+  assert.equal(ping.ok, true);
+  assert.equal(ping.plugin, "magpie-chat-plus");
 });
 
 test("bugfix: systemEnabled and rememberModel persist in /api/settings", async () => {

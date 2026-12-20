@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title 安装 magpie-chat 开机自启
+title 安装 magpie-chat-plus 开机自启
 cd /d "%~dp0"
 echo.
 echo   在「启动」文件夹里放一个快捷方式，

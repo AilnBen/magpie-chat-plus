@@ -5,7 +5,7 @@
 // 避免两个实例抢同一份设置和对话文件。
 import { startServer } from "./lib/server.mjs";
 
-const CANDIDATES = [3477, 3478, 3479, 3480];
+const CANDIDATES = [3478, 3479, 3480, 3481];
 
 async function alreadyRunning() {
   for (const p of CANDIDATES) {
@@ -16,7 +16,7 @@ async function alreadyRunning() {
       clearTimeout(timer);
       if (res.ok) {
         const j = await res.json().catch(() => null);
-        if (j && j.ok) return { port: p, version: j.version };
+        if (j && j.ok && j.plugin === "magpie-chat-plus") return { port: p, version: j.version };
       }
     } catch { /* 这个端口没有 */ }
   }

@@ -6,7 +6,7 @@
 //   alive() 永远返回 false，页面会永远停在等待页。
 //   magpie 文档也明说了：这个页面唯一能做的联网动作就是把自己跳转到别处。
 //
-// 端口用插件选项里的 port（默认 3477），服务端（index.mjs）读的是同一个值。
+// 端口用插件选项里的 port（默认 3478），服务端（index.mjs）读的是同一个值。
 //
 // 跳到哪：magpie 把页面给浏览器时（`magpie web`，可能在另一台电脑上打开），
 // 127.0.0.1 是看页面那台电脑自己，不是跑服务的机器。这时 bridge 会给出
@@ -17,7 +17,7 @@
 // 顺手把窗口的主题和设计令牌一起带上（magpie 的 bridge 已经把它们算好了），
 // 这样对话页的配色和字体跟窗口完全一致，连用户的自定义主题也算在内。
 (async () => {
-  const DEFAULT_PORT = 3477;
+  const DEFAULT_PORT = 3478;
   let port = DEFAULT_PORT;
   let theme = "";
   let tokens = null;
