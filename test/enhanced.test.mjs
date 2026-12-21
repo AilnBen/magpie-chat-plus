@@ -4,11 +4,12 @@
 // restoreUpdated, recall/undo/regenerate/fork/search/copy/export/shortcuts).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(here, "..");
@@ -269,4 +270,165 @@ test("UI contains all enhanced interactive controls and pure-attachment history 
   assert.ok(app.includes("Boolean(m.files && m.files.length)"), "history filter should keep attachment-only user turns");
   assert.ok(app.includes("modelSearchClear"), "app.js should include model search clear button");
   assert.ok(app.includes("pop-search-box"), "app.js should include dedicated model search header");
+  assert.ok(app.includes("function enqueueConvSync"), "app.js should serialize conversation POST/DELETE mutations");
+  assert.ok(app.includes("convEpoch"), "app.js should guard async conversation responses with convEpoch");
+  assert.ok(app.includes("function reconnectAction"), "app.js should offer one-click reconnect on network errors");
+});
+
+test("bugfix: concurrent startServer instances keep isolated Host sets and close() frees port immediately", async () => {
+  const { startServer } = await import("../lib/server.mjs");
+  const other = await startServer({ configDir: cfg, options: { port: 0 } });
+  const otherPort = other.port;
+  try {
+    // Primary server must STILL accept requests on its own port (no module-global HOSTS overwrite)
+    const primaryPing = await raw("GET", "/api/ping");
+    assert.equal(primaryPing.status, 200);
+
+    // Binding the already-occupied port fails with EADDRINUSE
+    await assert.rejects(
+      () => startServer({ configDir: cfg, options: { port: otherPort }, maxAttempts: 1, silentRetry: true }),
+      (err) => err && err.code === "EADDRINUSE"
+    );
+  } finally {
+    await other.close();
+  }
+
+  // Immediately after close(), the same port must be re-bindable
+  const rebound = await startServer({ configDir: cfg, options: { port: otherPort }, maxAttempts: 1, silentRetry: true });
+  try {
+    assert.equal(rebound.port, otherPort);
+  } finally {
+    await rebound.close();
+  }
+});
+
+test("bugfix: plugin host stdin close releases port immediately and waiting new host takes over", async () => {
+  // Pick a free ephemeral port first
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const handoffPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+
+  const indexUrl = pathToFileURL(join(rootDir, "index.mjs")).href;
+  const childScript = `
+    import plugin from ${JSON.stringify(indexUrl)};
+    import readline from "node:readline";
+    readline.createInterface({ input: process.stdin, terminal: false });
+    await plugin.server({}, { port: ${handoffPort} });
+    console.log("INIT_DONE");
+    // Simulate another plugin holding an in-flight RPC after stdin closes
+    setTimeout(() => process.exit(0), 20000);
+  `;
+
+  const env = { ...process.env, MAGPIE_CHAT_CONFIG: cfg };
+  const hostA = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env
+  });
+  let hostB = null;
+  try {
+    await new Promise((resolve, reject) => {
+      let out = "";
+      const timer = setTimeout(() => reject(new Error("hostA init timeout: " + out)), 8000);
+      hostA.stdout.on("data", (d) => {
+        out += String(d);
+        if (out.includes("INIT_DONE")) { clearTimeout(timer); resolve(); }
+      });
+      hostA.on("exit", (code) => { clearTimeout(timer); reject(new Error("hostA exited early: " + code)); });
+    });
+
+    // Spawn hostB while hostA still holds handoffPort
+    hostB = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env
+    });
+
+    let hostBOut = "";
+    let hostBListening = false;
+    const waitBListening = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("hostB takeover timeout: " + hostBOut)), 12000);
+      hostB.stdout.on("data", (d) => {
+        hostBOut += String(d);
+        if (hostBOut.includes("listening on http://127.0.0.1:" + handoffPort)) {
+          hostBListening = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      hostB.on("exit", (code) => {
+        if (!hostBListening) { clearTimeout(timer); reject(new Error("hostB exited early: " + code)); }
+      });
+    });
+
+    // Wait 600ms so hostB hits EADDRINUSE at least once, then close hostA's stdin
+    // (simulating Magpie retiring hostA while hostA's process stays alive for other RPCs)
+    await new Promise((r) => setTimeout(r, 600));
+    hostA.stdin.end();
+
+    await waitBListening;
+    assert.equal(hostA.exitCode, null, "old host process is still alive draining other RPCs, yet port was handed off");
+
+    // Verify handoffPort responds to /api/ping from hostB
+    const ping = await fetch(`http://127.0.0.1:${handoffPort}/api/ping`);
+    assert.equal(ping.status, 200);
+    const body = await ping.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.port, handoffPort);
+  } finally {
+    try { hostA.kill(); } catch {}
+    try { hostB?.kill(); } catch {}
+  }
+});
+
+test("bugfix: background takeover binds port after a legacy holder releases it post-init", async () => {
+  const blocker = createServer((req, res) => res.end("legacy"));
+  await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const targetPort = blocker.address().port;
+
+  const indexUrl = pathToFileURL(join(rootDir, "index.mjs")).href;
+  const childScript = `
+    import plugin from ${JSON.stringify(indexUrl)};
+    await plugin.server({}, { port: ${targetPort} });
+    console.log("INIT_RETURNED");
+    setTimeout(() => process.exit(0), 15000);
+  `;
+
+  const host = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, MAGPIE_CHAT_CONFIG: cfg }
+  });
+  try {
+    // Wait until plugin.server() returns while port is still blocked (background standby mode)
+    await new Promise((resolve, reject) => {
+      let out = "";
+      const timer = setTimeout(() => reject(new Error("init return timeout: " + out)), 8000);
+      host.stdout.on("data", (d) => {
+        out += String(d);
+        if (out.includes("INIT_RETURNED")) { clearTimeout(timer); resolve(); }
+      });
+      host.on("exit", (code) => { clearTimeout(timer); reject(new Error("host exited early: " + code)); });
+    });
+
+    // Now release the legacy blocker and confirm background takeover claims targetPort
+    const waitTakeover = new Promise((resolve, reject) => {
+      let out = "";
+      const timer = setTimeout(() => reject(new Error("background takeover timeout: " + out)), 8000);
+      host.stdout.on("data", (d) => {
+        out += String(d);
+        if (out.includes("listening on http://127.0.0.1:" + targetPort)) { clearTimeout(timer); resolve(); }
+      });
+    });
+
+    await new Promise((resolve) => blocker.close(resolve));
+    await waitTakeover;
+
+    const ping = await fetch(`http://127.0.0.1:${targetPort}/api/ping`);
+    assert.equal(ping.status, 200);
+    const body = await ping.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.port, targetPort);
+  } finally {
+    try { blocker.close(); } catch {}
+    try { host.kill(); } catch {}
+  }
 });

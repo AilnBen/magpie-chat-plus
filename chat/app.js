@@ -587,6 +587,7 @@ var state = {
   conversations: [],
   messages: [],
   convId: null,
+  convEpoch: 0,
   // 点了"新对话"但还没发消息时，左侧先挂一条草稿；发出第一条就变成真对话，
   // 空着切走就直接丢掉，不在列表里留空壳。
   draft: null,
@@ -635,7 +636,7 @@ function toast(text, isError, action) {
     act.textContent = hasAct ? (action.label || "撤销") : "";
   }
   toastActionFn = hasAct ? action.onClick : null;
-  if (hasAct) state.lastUndo = { label: action.label || "撤销", run: action.onClick };
+  if (hasAct && action.undo !== false) state.lastUndo = { label: action.label || "撤销", run: action.onClick };
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   if (text) {
     var ms = hasAct ? (action.duration || 8000) : (isError ? 8000 : 3000);
@@ -667,6 +668,31 @@ function reloadForToken(res, data) {
   }
 }
 
+function isNetworkError(err) {
+  if (!err || err.name === "AbortError") return false;
+  var msg = String(err.message || err).toLowerCase();
+  return msg.indexOf("failed to fetch") >= 0
+    || msg.indexOf("load failed") >= 0
+    || msg.indexOf("networkerror") >= 0
+    || msg.indexOf("fetch failed") >= 0;
+}
+
+function formatApiError(err) {
+  if (isNetworkError(err)) return "无法连接本地对话服务（服务可能正在重启）";
+  return err && err.message ? err.message : String(err);
+}
+
+function reconnectAction() {
+  return {
+    label: "重新连接",
+    undo: false,
+    duration: 10000,
+    onClick: function () {
+      try { location.reload(); } catch (e) { /* 忽略 */ }
+    }
+  };
+}
+
 function api(path, options) {
   var opts = options || {};
   var init = { method: opts.method || "GET", credentials: "omit", cache: "no-store", headers: authHeaders() };
@@ -675,18 +701,29 @@ function api(path, options) {
     init.body = JSON.stringify(opts.body);
   }
   if (opts.signal) init.signal = opts.signal;
-  return fetch(path, init).then(function (res) {
-    return res.text().then(function (text) {
-      var data = null;
-      if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
-      if (!res.ok) {
-        reloadForToken(res, data);
-        var msg = (data && (data.error || data.message)) || text.slice(0, 240) || ("HTTP " + res.status);
-        throw new Error(msg);
+  var maxRetries = opts.noRetry ? 0 : 2;
+  function run(attempt) {
+    return fetch(path, init).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+        if (!res.ok) {
+          reloadForToken(res, data);
+          var msg = (data && (data.error || data.message)) || text.slice(0, 240) || ("HTTP " + res.status);
+          throw new Error(msg);
+        }
+        return data;
+      });
+    }, function (err) {
+      if (attempt < maxRetries && isNetworkError(err) && !(opts.signal && opts.signal.aborted)) {
+        return new Promise(function (resolve) { setTimeout(resolve, (attempt + 1) * 450); }).then(function () {
+          return run(attempt + 1);
+        });
       }
-      return data;
+      throw err;
     });
-  });
+  }
+  return run(0);
 }
 
 /* ================= SSE ================= */
@@ -1725,6 +1762,7 @@ function askDelete(id, title) {
       state.settings.pinned = pinned;
       api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
       if (wasActive) {
+        state.convEpoch += 1;
         state.convId = null;
         state.title = "新对话";
         state.messages = [];
@@ -1806,8 +1844,9 @@ function applyRememberedModel(conv) {
 function openConversation(id) {
   if (state.busy) { toast("正在生成，先停止再切换对话", true); return; }
   dropBlankDraft(); // 切换到别的对话时，空着的"新对话"不该留在列表里
+  var epoch = ++state.convEpoch;
   api("api/conversations/" + encodeURIComponent(id)).then(function (conv) {
-    if (!conv) return;
+    if (!conv || epoch !== state.convEpoch) return;
     state.convId = conv.id;
     state.title = conv.title || "新对话";
     state.messages = (conv.messages || []).map(normalizeMessage);
@@ -1816,7 +1855,8 @@ function openConversation(id) {
     renderSessions();
     scrollBottom(true);
   }).catch(function (err) {
-    toast("打开对话失败：" + err.message, true);
+    if (epoch !== state.convEpoch) return;
+    toast("打开对话失败：" + formatApiError(err), true, isNetworkError(err) ? reconnectAction() : null);
   });
 }
 
@@ -1869,8 +1909,17 @@ function cloneMessages(list) {
   return serializeMessages(list).map(normalizeMessage);
 }
 
+// 串行化对话写入与删除，避免连续撤回/撤销时旧的 POST 晚于 DELETE 返回把已删对话复活或覆写当前状态
+var convSyncQueue = Promise.resolve();
+function enqueueConvSync(task) {
+  var run = convSyncQueue.then(task, task);
+  convSyncQueue = run.catch(function () {});
+  return run;
+}
+
 function persistConversation() {
   if (!state.messages.length) return Promise.resolve();
+  var epoch = state.convEpoch;
   var payload = {
     id: state.convId || undefined,
     title: state.title || undefined,
@@ -1878,14 +1927,18 @@ function persistConversation() {
     effort: state.settings.effort || undefined,
     messages: serializeMessages(state.messages)
   };
-  return api("api/conversations", { method: "POST", body: payload }).then(function (saved) {
-    if (!saved) return;
-    state.convId = saved.id;
-    state.title = saved.title || state.title;
-    state.draft = null; // 已经是真对话了，草稿退场
-    return loadConversations();
+  return enqueueConvSync(function () {
+    return api("api/conversations", { method: "POST", body: payload }).then(function (saved) {
+      if (!saved) return;
+      if (epoch === state.convEpoch) {
+        state.convId = saved.id;
+        state.title = saved.title || state.title;
+        state.draft = null; // 已经是真对话了，草稿退场
+      }
+      return loadConversations();
+    });
   }).catch(function (err) {
-    toast("对话保存失败：" + err.message, true);
+    toast("对话保存失败：" + formatApiError(err), true, isNetworkError(err) ? reconnectAction() : null);
   });
 }
 
@@ -2630,7 +2683,7 @@ function runAssistantStream(asstMsg, refs) {
         asstMsg.stopped = true;
         if (!asstMsg.ms) asstMsg.ms = Date.now() - started;
       } else {
-        asstMsg.error = "请求出错：" + (err && err.message ? err.message : String(err));
+        asstMsg.error = "请求出错：" + formatApiError(err);
         refs.err.textContent = asstMsg.error;
         refs.err.hidden = false;
       }
@@ -2694,7 +2747,7 @@ function abortActiveStreamForMutation() {
   state.busy = false;
   state.stopped = true;
   var clientId = state.clientId;
-  api("api/chat/stop", { method: "POST", body: { clientId: clientId, id: clientId } }).catch(function () {});
+  api("api/chat/stop", { method: "POST", body: { clientId: clientId, id: clientId }, noRetry: true }).catch(function () {});
   if (state.abort) {
     try { state.abort.abort(); } catch (e) { /* 已结束 */ }
   }
@@ -2725,6 +2778,7 @@ function captureUndoSnapshot() {
 function restoreUndoSnapshot(snap, message) {
   if (!snap) return;
   if (state.busy) abortActiveStreamForMutation();
+  state.convEpoch += 1;
   state.convId = snap.convId;
   state.title = snap.title || "新对话";
   state.messages = cloneMessages(snap.messages);
@@ -2767,9 +2821,12 @@ function syncConversationAfterMutation(prevConvId) {
     var pinned = (state.settings.pinned || []).filter(function (x) { return x !== prevConvId; });
     state.settings.pinned = pinned;
     api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
-    return api("api/conversations/" + encodeURIComponent(prevConvId), { method: "DELETE" })
-      .catch(function () {})
-      .then(function () { return loadConversations(); });
+    return enqueueConvSync(function () {
+      return api("api/conversations/" + encodeURIComponent(prevConvId), { method: "DELETE" })
+        .then(function () { return loadConversations(); });
+    }).catch(function (err) {
+      toast("同步删除对话失败：" + formatApiError(err), true, isNetworkError(err) ? reconnectAction() : null);
+    });
   }
   if (!state.draft) state.draft = { id: DRAFT_ID, title: "新对话", updated: Date.now() };
   state.title = "新对话";
@@ -2783,6 +2840,7 @@ function recallTurn(userIndex) {
   if (!target || target.role !== "user") return;
   var snap = captureUndoSnapshot();
   if (state.busy) abortActiveStreamForMutation();
+  state.convEpoch += 1;
 
   state.messages = state.messages.slice(0, userIndex);
   var input = $("#input");
@@ -2828,6 +2886,7 @@ function deleteAssistantTurn(asstIndex) {
   if (!target || target.role !== "assistant") return;
   var snap = captureUndoSnapshot();
   if (state.busy) abortActiveStreamForMutation();
+  state.convEpoch += 1;
 
   state.messages = state.messages.slice(0, asstIndex);
   renderMessages();
@@ -2894,6 +2953,7 @@ function forkConversation(uptoIndex) {
   if (!sliced.length) return;
   var baseTitle = String(state.title || "新对话").replace(/\s*·\s*分支\d*$/, "").slice(0, 72);
   var forkTitle = baseTitle + " · 分支";
+  var epoch = ++state.convEpoch;
   api("api/conversations", {
     method: "POST",
     body: {
@@ -2903,7 +2963,7 @@ function forkConversation(uptoIndex) {
       messages: sliced
     }
   }).then(function (saved) {
-    if (!saved || !saved.id) return;
+    if (!saved || !saved.id || epoch !== state.convEpoch) return;
     state.convId = saved.id;
     state.title = saved.title || forkTitle;
     state.messages = (saved.messages || []).map(normalizeMessage);
@@ -2914,7 +2974,7 @@ function forkConversation(uptoIndex) {
       toast("已创建分支对话「" + state.title.slice(0, 20) + "」");
     });
   }).catch(function (err) {
-    toast("创建分支失败：" + err.message, true);
+    toast("创建分支失败：" + formatApiError(err), true, isNetworkError(err) ? reconnectAction() : null);
   });
 }
 
@@ -3233,7 +3293,7 @@ function stop() {
   if (!state.busy) return;
   state.stopped = true;
   var clientId = state.clientId;
-  api("api/chat/stop", { method: "POST", body: { clientId: clientId, id: clientId } }).catch(function () { /* 断开也会中止 */ });
+  api("api/chat/stop", { method: "POST", body: { clientId: clientId, id: clientId }, noRetry: true }).catch(function () { /* 断开也会中止 */ });
   if (state.abort) {
     try { state.abort.abort(); } catch (e) { /* 已结束 */ }
   }
@@ -3251,6 +3311,7 @@ function newChat() {
   if (state.busy) { toast("正在生成，先停止再新建对话", true); return; }
   // 已经在一个空白的新对话里了：再点"新对话"就保持原样，别叠出第二个
   if (isBlankDraft()) { $("#input").focus(); return; }
+  state.convEpoch += 1;
   state.draft = { id: DRAFT_ID, title: "新对话", updated: Date.now() };
   state.convId = null;
   state.title = "新对话";
@@ -3480,7 +3541,7 @@ function boot() {
   updateSend();
   renderMessages();
 
-  api("api/bootstrap").then(function (data) {
+  api("api/bootstrap", { noRetry: true }).then(function (data) {
     state.boot = data || {};
     state.models = (data && data.models) || [];
     state.library = (data && data.library) || { instructions: [], skills: [], mcp: [] };
