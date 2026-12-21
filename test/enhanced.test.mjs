@@ -267,4 +267,6 @@ test("UI contains all enhanced interactive controls and pure-attachment history 
   }
   assert.ok(app.includes("code-copy"), "app.js should render code copy button");
   assert.ok(app.includes("Boolean(m.files && m.files.length)"), "history filter should keep attachment-only user turns");
+  assert.ok(app.includes("modelSearchClear"), "app.js should include model search clear button");
+  assert.ok(app.includes("pop-search-box"), "app.js should include dedicated model search header");
 });

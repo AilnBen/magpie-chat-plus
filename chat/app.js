@@ -870,31 +870,82 @@ function renderModelPop() {
     return;
   }
   state.modelQuery = "";
+  var searchIco = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  searchIco.setAttribute("class", "pop-search-ico");
+  searchIco.setAttribute("viewBox", "0 0 16 16");
+  searchIco.setAttribute("width", "12");
+  searchIco.setAttribute("height", "12");
+  searchIco.setAttribute("aria-hidden", "true");
+  searchIco.innerHTML = '<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M10.5 10.5L13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>';
+
   var searchInput = el("input", {
     class: "pop-search",
     id: "modelSearch",
     type: "text",
-    placeholder: "搜索模型…（回车选中第一项）",
+    placeholder: "搜索模型或供应商…",
     "aria-label": "搜索模型",
     autocomplete: "off",
     spellcheck: "false"
   });
+  var clearBtn = el("button", {
+    class: "pop-search-clear",
+    id: "modelSearchClear",
+    type: "button",
+    hidden: true,
+    title: "清空搜索",
+    "aria-label": "清空搜索",
+    text: "\u00d7"
+  });
+  var countEl = el("span", { class: "pop-count", text: String(state.models.length) });
   var listBox = el("div", { class: "pop-list" });
   var visibleModels = [];
+  var itemEls = [];
+  var activeIdx = -1;
+
+  function setActive(idx) {
+    if (!itemEls.length) { activeIdx = -1; return; }
+    var next = Math.max(0, Math.min(itemEls.length - 1, idx));
+    if (activeIdx >= 0 && itemEls[activeIdx]) itemEls[activeIdx].classList.remove("active");
+    activeIdx = next;
+    if (itemEls[activeIdx]) {
+      itemEls[activeIdx].classList.add("active");
+      try { itemEls[activeIdx].scrollIntoView({ block: "nearest" }); } catch (e) { /* 忽略 */ }
+    }
+  }
 
   function paintList(query) {
     while (listBox.firstChild) listBox.removeChild(listBox.firstChild);
+    itemEls = [];
+    activeIdx = -1;
     var q = String(query || "").trim().toLowerCase();
+    var tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    clearBtn.hidden = !q;
+
     visibleModels = state.models.filter(function (m) {
-      if (!q) return true;
-      var hay = (String(m.name || "") + " " + String(m.id || "") + " " + String(m.provider || "")).toLowerCase();
-      return hay.indexOf(q) >= 0;
+      if (!tokens.length) return true;
+      var hay = (
+        String(m.name || "") + " " +
+        String(m.id || "") + " " +
+        String(m.provider || "") + " " +
+        (m.reasoning ? "可思考 reasoning think" : "")
+      ).toLowerCase();
+      for (var i = 0; i < tokens.length; i++) {
+        if (hay.indexOf(tokens[i]) < 0) return false;
+      }
+      return true;
     });
+
+    countEl.textContent = tokens.length
+      ? (visibleModels.length + "/" + state.models.length)
+      : String(state.models.length);
+
     if (!visibleModels.length) {
       listBox.appendChild(el("div", { class: "set-empty", text: "没有匹配的模型" }));
       return;
     }
-    visibleModels.forEach(function (m) {
+
+    var selectedEl = null;
+    visibleModels.forEach(function (m, idx) {
       var cur = m.id === state.settings.model;
       var item = el("button", { class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "menuitem", title: m.id },
         modelLogo(modelBrandIcon(m.id, m.provider)),
@@ -903,32 +954,59 @@ function renderModelPop() {
         cur ? el("span", { class: "check", text: "\u2713" }) : null
       );
       item.addEventListener("click", function () { selectModel(m); });
+      item.addEventListener("mouseenter", function () {
+        if (activeIdx >= 0 && itemEls[activeIdx]) itemEls[activeIdx].classList.remove("active");
+        activeIdx = idx;
+      });
       listBox.appendChild(item);
+      itemEls.push(item);
+      if (cur) selectedEl = item;
     });
+
+    if (tokens.length) {
+      setActive(0);
+    } else if (selectedEl) {
+      requestAnimationFrame(function () {
+        try { selectedEl.scrollIntoView({ block: "nearest" }); } catch (e) { /* 忽略 */ }
+      });
+    }
   }
 
   searchInput.addEventListener("input", function () {
     state.modelQuery = searchInput.value;
     paintList(searchInput.value);
   });
+  clearBtn.addEventListener("click", function () {
+    searchInput.value = "";
+    state.modelQuery = "";
+    paintList("");
+    searchInput.focus();
+  });
   searchInput.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") {
+    if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (visibleModels.length) selectModel(visibleModels[0]);
+      setActive(activeIdx < 0 ? 0 : activeIdx + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive(activeIdx <= 0 ? itemEls.length - 1 : activeIdx - 1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      var pick = activeIdx >= 0 && visibleModels[activeIdx] ? visibleModels[activeIdx] : visibleModels[0];
+      if (pick) selectModel(pick);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       closePop();
     }
   });
 
-  if (state.models.length > 1) {
-    box.appendChild(el("div", { class: "pop-search-wrap" }, searchInput));
-  }
+  var searchBox = el("div", { class: "pop-search-box" }, searchIco, searchInput, clearBtn, countEl);
+  box.appendChild(el("div", { class: "pop-search-wrap" }, searchBox));
   paintList("");
   box.appendChild(listBox);
-  if (state.models.length > 1) {
-    setTimeout(function () { try { searchInput.focus(); } catch (e) { /* 忽略 */ } }, 10);
-  }
+  setTimeout(function () {
+    try { searchInput.focus({ preventScroll: true }); } catch (e) { try { searchInput.focus(); } catch (e2) { /* 忽略 */ } }
+  }, 15);
 }
 
 function renderExportPop() {
@@ -1009,8 +1087,8 @@ function renderEffortPop() {
 
 /* ================= popover ================= */
 
-// popover 现在长在输入框里（按钮在底部），所以一律向上弹，
-// 横向贴着按钮右缘对齐、夹在输入区的左右边距里。
+// popover 长在输入框容器里（按钮在底部），一律向上弹；
+// 横向按按钮右缘对齐并夹在视口内，高度按输入框上方真实剩余空间限高，避免顶出页面或占满全屏。
 function positionPop(pop, btn) {
   var host = $(".composer").getBoundingClientRect();
   var r = btn.getBoundingClientRect();
@@ -1020,16 +1098,22 @@ function positionPop(pop, btn) {
   pop.style.bottom = "";
 
   var width = pop.offsetWidth;
-  var left = r.right - host.left - width;
-  if (left < 8) left = r.left - host.left;
-  left = Math.max(8, Math.min(left, host.width - width - 8));
-  pop.style.left = Math.round(left) + "px";
+  var pad = 12;
+  var viewLeft = r.right - width;
+  if (viewLeft < pad) viewLeft = r.left;
+  viewLeft = Math.max(pad, Math.min(viewLeft, window.innerWidth - width - pad));
+  pop.style.left = Math.round(viewLeft - host.left) + "px";
 
-  // 向上展开：输入区上缘以上能有多高，就用多高
-  var above = r.top - 10;
+  // pop 以 bottom: calc(100% + 6px) 锚在 .composer 上缘之上 6px，
+  // 因此上方真实可用空间是 host.top - 6 - 顶部留白，而不是 r.top。
+  var avail = Math.max(160, Math.floor(host.top - 22));
+  var preferred = pop.id === "modelPop"
+    ? Math.min(360, Math.floor(window.innerHeight * 0.58))
+    : 320;
+  var maxH = Math.max(Math.min(180, avail), Math.min(preferred, avail));
   pop.style.bottom = "calc(100% + 6px)";
   pop.style.top = "auto";
-  pop.style.maxHeight = Math.max(220, Math.round(above)) + "px";
+  pop.style.maxHeight = maxH + "px";
 }
 
 function openPop(id, btn) {

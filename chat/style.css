@@ -393,6 +393,7 @@ input, textarea { font: inherit; color: inherit; }
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 5px;
   height: 24px;
   padding: 0 11px;
@@ -401,8 +402,9 @@ input, textarea { font: inherit; color: inherit; }
   background: var(--pill);
   color: var(--ctl-fg);
   font-size: 12.5px;
+  white-space: nowrap;
   max-width: 260px;
-  transition: background .12s, color .12s;
+  transition: background .12s, color .12s, border-color .12s;
 }
 
 .pill:hover { background: var(--pill-hover); color: var(--fg-2); }
@@ -518,7 +520,8 @@ input, textarea { font: inherit; color: inherit; }
   text-align: left;
 }
 
-.pop-item:hover { background: var(--sel); }
+.pop-item:hover,
+.pop-item.active { background: var(--sel); }
 .pop-item.sel { background: var(--sel); font-weight: 500; }
 
 .pop-item .v { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
@@ -527,32 +530,95 @@ input, textarea { font: inherit; color: inherit; }
 .pop-item[disabled] { color: var(--faint); }
 .pop-item[disabled]:hover { background: none; }
 
-.pop-model { width: 300px; max-height: 380px; }
+.pop-model { width: 352px; max-height: 360px; }
 .pop-effort { width: 180px; }
 
-/* 模型选择器内搜索框与导出菜单 */
+/* 模型选择器：固定顶部搜索栏 + 独立限高滚动列表，避免撑满整页 */
+#modelPop {
+  width: min(352px, calc(100vw - 24px));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .pop-search-wrap {
-  position: sticky;
-  top: -4px;
-  z-index: 2;
-  padding: 4px 2px 6px;
-  margin: -4px -2px 2px;
-  background: var(--pop-bg);
+  flex: none;
+  padding: 8px 8px 7px;
   border-bottom: 1px solid var(--line-2);
 }
-.pop-search {
-  width: 100%;
-  height: 26px;
-  padding: 0 8px;
+.pop-search-box {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px 0 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--card);
+  color: var(--muted);
+  transition: border-color .14s, box-shadow .14s;
+}
+.pop-search-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--fg);
+}
+.pop-search-ico { flex: none; opacity: .7; }
+.pop-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: none;
   color: var(--fg);
   font-size: 12px;
   outline: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
-.pop-search:focus { border-color: var(--accent); }
 .pop-search::placeholder { color: var(--faint); }
+.pop-search-clear {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+.pop-search-clear:hover { background: var(--pill); color: var(--fg); }
+.pop-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  padding-left: 2px;
+  white-space: nowrap;
+}
+#modelPop .pop-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#modelPop .pop-item {
+  flex: none;
+  height: 31px;
+  padding: 0 9px;
+}
+#modelPop .set-empty {
+  padding: 18px 10px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
 .pop-list { display: flex; flex-direction: column; gap: 1px; }
 #exportPop {
   width: max-content;
@@ -1155,6 +1221,7 @@ input, textarea { font: inherit; color: inherit; }
 }
 
 .field {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1183,12 +1250,19 @@ input, textarea { font: inherit; color: inherit; }
 
 #input::placeholder { color: var(--faint); }
 
-/* 底部控件整行往下 4px；左边 + 再往左 4px，右边三件往右 4px。
+/* 底部控件整行往下 4px；左边 + 再往左 4px，右边控件往右 4px。
    用 relative 而不是 margin：只挪视觉位置，不把输入框撑高。 */
-.field-foot { display: flex; align-items: center; gap: 6px; min-height: 24px; position: relative; top: 4px; }
+.field-foot { display: flex; align-items: center; gap: 6px; min-height: 24px; min-width: 0; position: relative; top: 4px; }
+.field-foot .spacer { flex: 1 1 0; min-width: 2px; }
 #attachBtn { margin-left: -4px; }
 #send { margin-right: -4px; }
+#modelBtn { flex: 0 1 auto; min-width: 74px; max-width: 240px; }
+#effortBtn { flex: none; }
 .conv-stats {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--faint);
   white-space: nowrap;
@@ -1198,14 +1272,31 @@ input, textarea { font: inherit; color: inherit; }
   -webkit-user-select: none;
 }
 .pill.stop-recall {
-  background: var(--red-soft);
-  color: var(--red);
-  padding: 0 9px;
-  font-size: 11.5px;
+  flex: none;
+  gap: 4px;
+  padding: 0 9px 0 8px;
+  font-size: 12px;
+  background: var(--pill);
+  color: var(--fg-2);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
+.pill.stop-recall svg { flex: none; opacity: .82; }
 .pill.stop-recall:hover {
-  background: color-mix(in srgb, var(--red) 18%, var(--card));
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
   color: var(--red);
+}
+.pill.stop-recall:hover svg { opacity: 1; }
+@container (max-width: 440px) {
+  .field-foot { gap: 5px; }
+  .field-foot .pill:not(.icon) { padding: 0 8px; }
+  .pill.stop-recall { padding: 0 8px 0 7px; }
+  .app.busy .conv-stats { display: none; }
+}
+@container (max-width: 370px) {
+  .field-foot .pill-k { display: none; }
+  .pill.stop-recall { width: 24px; padding: 0; justify-content: center; border-radius: 50%; }
+  .pill.stop-recall .stop-recall-label { display: none; }
 }
 /* 快捷键说明列表 */
 .kbd-list { display: flex; flex-direction: column; gap: 4px; }
